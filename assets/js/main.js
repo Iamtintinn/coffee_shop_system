@@ -18,4 +18,28 @@ document.addEventListener('DOMContentLoaded', function () {
             sidebar.classList.toggle('open');
         });
     }
+
+    var sidebarDropdowns = document.querySelectorAll('.sidebar-dropdown');
+
+    sidebarDropdowns.forEach(function (dropdown) {
+        dropdown.addEventListener('toggle', function () {
+            if (!dropdown.open) {
+                return;
+            }
+
+            sidebarDropdowns.forEach(function (otherDropdown) {
+                if (otherDropdown !== dropdown) {
+                    otherDropdown.removeAttribute('open');
+                }
+            });
+        });
+    });
+
+    document.addEventListener('click', function (event) {
+        sidebarDropdowns.forEach(function (dropdown) {
+            if (!dropdown.contains(event.target)) {
+                dropdown.removeAttribute('open');
+            }
+        });
+    });
 });

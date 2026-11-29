@@ -6,20 +6,156 @@ require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/auth.php';
 requireLogin();
 
+function resolvePosDiscount(PDO $pdo, float $subtotal, string $mode, string $code): array
+{
+    $noDiscount = ['code' => null, 'stored_type' => null, 'amount' => 0.0, 'label' => 'None'];
+
+    if ($mode === 'none' || $code === '') {
+        return $noDiscount;
+    }
+
+    if (!in_array($mode, ['category', 'promo'], true)) {
+        throw new Exception('Invalid discount selection.');
+    }
+
+    $code = strtoupper(trim($code));
+    if (!preg_match('/^[A-Z0-9_-]+$/', $code)) {
+        throw new Exception('Invalid discount code.');
+    }
+
+    if ($mode === 'category' && !in_array($code, ['SENIOR', 'PWD', 'STUDENT', 'EMPLOYEE'], true)) {
+        throw new Exception('Invalid discount category.');
+    }
+
+    $stmt = $pdo->prepare("
+        SELECT code, name, type, value, minimum_purchase
+        FROM discounts
+        WHERE UPPER(code) = ?
+          AND status = 'active'
+          AND value > 0
+          AND (valid_from IS NULL OR valid_from <= CURDATE())
+          AND (valid_until IS NULL OR valid_until >= CURDATE())
+        LIMIT 1
+    ");
+    $stmt->execute([$code]);
+    $discount = $stmt->fetch();
+
+    if (!$discount) {
+        throw new Exception('The selected discount is not currently available.');
+    }
+
+    $minimumPurchase = (float) $discount['minimum_purchase'];
+    if ($subtotal + 0.001 < $minimumPurchase) {
+        throw new Exception('Minimum purchase for ' . $discount['name'] . ' is ₱' . number_format($minimumPurchase, 2) . '.');
+    }
+
+    $rawValue = (float) $discount['value'];
+    if ($discount['type'] === 'percentage') {
+        $amount = $subtotal * (min($rawValue, 100) / 100);
+    } else {
+        $amount = $rawValue;
+    }
+
+    $amount = round(min($subtotal, max(0, $amount)), 2);
+    $storedType = $mode === 'promo' ? 'promo:' . $code : $code;
+
+    if (strlen($storedType) > 50) {
+        throw new Exception('Discount code is too long to record.');
+    }
+
+    return [
+        'code' => $code,
+        'stored_type' => $storedType,
+        'amount' => $amount,
+        'label' => $discount['name'],
+    ];
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['action'] === 'save_order') {
     header('Content-Type: application/json');
+    $transactionStarted = false;
+
     try {
         $data = json_decode(file_get_contents('php://input'), true);
-        if (!$data) throw new Exception('Invalid request data');
+        if (!is_array($data)) {
+            throw new Exception('Invalid request data');
+        }
+
+        $itemsData = $data['items'] ?? null;
+        if (!is_array($itemsData) || empty($itemsData)) {
+            throw new Exception('Cart is empty.');
+        }
+
+        $items = [];
+        $subtotal = 0.0;
+        foreach ($itemsData as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+
+            $quantity = max(1, (int) ($item['qty'] ?? 1));
+            $unitPrice = max(0, (float) ($item['unit_price'] ?? 0));
+            $subtotal += $quantity * $unitPrice;
+
+            $items[] = [
+                'id' => (int) ($item['id'] ?? 0),
+                'name' => is_scalar($item['name'] ?? null) ? substr(trim((string) $item['name']), 0, 100) : 'Product',
+                'qty' => $quantity,
+                'unit_price' => $unitPrice,
+                'size' => $item['size'] ?? null,
+                'temp' => $item['temp'] ?? null,
+                'sugar' => $item['sugar'] ?? null,
+                'ice' => $item['ice'] ?? null,
+                'instructions' => $item['instructions'] ?? null,
+                'addon_ids' => is_array($item['addon_ids'] ?? null) ? $item['addon_ids'] : [],
+            ];
+        }
+
+        if (empty($items)) {
+            throw new Exception('Cart is empty.');
+        }
+
+        $subtotal = round($subtotal, 2);
+        $discountMode = strtolower(trim((string) ($data['discount_mode'] ?? 'none')));
+        $discountCode = is_scalar($data['discount_code'] ?? null) ? (string) $data['discount_code'] : '';
+        $discount = resolvePosDiscount($pdo, $subtotal, $discountMode, $discountCode);
+        $totalAmount = round(max(0, $subtotal - $discount['amount']), 2);
+
+        $rawCustomerName = $data['customer_name'] ?? 'Walk-in Customer';
+        $customerName = is_scalar($rawCustomerName) ? trim((string) $rawCustomerName) : '';
+        if ($customerName === '') {
+            $customerName = 'Walk-in Customer';
+        }
+        $customerName = substr($customerName, 0, 100);
+        $customerId = null;
+
+        if ($customerName !== 'Walk-in Customer') {
+            $customerLookup = $pdo->prepare("SELECT customer_id FROM customers WHERE name = ? AND status = 'active' LIMIT 1");
+            $customerLookup->execute([$customerName]);
+            $matchedCustomerId = $customerLookup->fetchColumn();
+            $customerId = $matchedCustomerId !== false ? (int) $matchedCustomerId : null;
+        }
+
+        $paymentMethod = strtolower(trim((string) ($data['payment_method'] ?? 'cash')));
+        if (!in_array($paymentMethod, ['cash', 'card', 'gcash', 'maya'], true)) {
+            $paymentMethod = 'cash';
+        }
+
+        $receiptNumber = is_scalar($data['receipt_number'] ?? null) ? substr(trim((string) $data['receipt_number']), 0, 100) : '';
+        if ($receiptNumber === '') {
+            $receiptNumber = 'POS-' . date('Ymd') . '-' . str_pad((string) random_int(1, 9999), 4, '0', STR_PAD_LEFT);
+        }
+
+        $cashReceived = isset($data['cash_received']) && $data['cash_received'] !== '' ? (float) $data['cash_received'] : null;
+        $changeDue = isset($data['change_due']) && $data['change_due'] !== '' ? (float) $data['change_due'] : null;
 
         $pdo->beginTransaction();
+        $transactionStarted = true;
 
-        $totalAmount = (float)($data['grand_total'] ?? 0);
-        $customerName = !empty($data['customer_name']) ? $data['customer_name'] : 'Walk-in Customer';
         $userId = $_SESSION['user_id'] ?? null;
 
-        $stmt = $pdo->prepare("INSERT INTO orders (customer_name, user_id, total_amount, status, created_at) VALUES (?, ?, ?, 'pending', NOW())");
-        $stmt->execute([$customerName, $userId, $totalAmount]);
+        $stmt = $pdo->prepare("INSERT INTO orders (customer_name, customer_id, user_id, total_amount, status, created_at) VALUES (?, ?, ?, ?, 'pending', NOW())");
+        $stmt->execute([$customerName, $customerId, $userId, $totalAmount]);
         $orderId = $pdo->lastInsertId();
 
         $addonNameMap = [
@@ -31,28 +167,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
             'addon_almond_milk'   => ['Almond Milk', 25]
         ];
 
-        foreach ($data['items'] as $item) {
+        foreach ($items as $item) {
             $stmt = $pdo->prepare("INSERT INTO order_items (order_id, product_id, product_name, quantity, price, size, temperature, sugar_level, ice_level, instructions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
             $stmt->execute([
                 $orderId,
-                (int)($item['id'] ?? 0),
-                $item['name'] ?? '',
-                (int)($item['qty'] ?? 1),
-                (float)($item['unit_price'] ?? 0),
-                $item['size'] ?? null,
-                $item['temp'] ?? null,
-                $item['sugar'] ?? null,
-                $item['ice'] ?? null,
-                $item['instructions'] ?? null
+                $item['id'],
+                $item['name'],
+                $item['qty'],
+                $item['unit_price'],
+                $item['size'],
+                $item['temp'],
+                $item['sugar'],
+                $item['ice'],
+                $item['instructions']
             ]);
             $orderItemId = $pdo->lastInsertId();
 
-            if (!empty($item['addon_ids'])) {
-                foreach ($item['addon_ids'] as $addonId) {
-                    if (isset($addonNameMap[$addonId])) {
-                        $stmt = $pdo->prepare("INSERT INTO order_addons (order_item_id, addon_name, price) VALUES (?, ?, ?)");
-                        $stmt->execute([$orderItemId, $addonNameMap[$addonId][0], $addonNameMap[$addonId][1]]);
-                    }
+            foreach ($item['addon_ids'] as $addonId) {
+                if (isset($addonNameMap[$addonId])) {
+                    $stmt = $pdo->prepare("INSERT INTO order_addons (order_item_id, addon_name, price) VALUES (?, ?, ?)");
+                    $stmt->execute([$orderItemId, $addonNameMap[$addonId][0], $addonNameMap[$addonId][1]]);
                 }
             }
         }
@@ -61,19 +195,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         $stmt->execute([
             $orderId,
             $totalAmount,
-            $data['payment_method'] ?? 'cash',
-            $data['reference_number'] ?? null,
-            $data['cash_received'] ?? null,
-            $data['change_due'] ?? null,
-            $data['discount_type'] ?? null,
-            (float)($data['discount_amount'] ?? 0),
-            $data['receipt_number'] ?? null
+            $paymentMethod,
+            $receiptNumber,
+            $cashReceived,
+            $changeDue,
+            $discount['stored_type'],
+            $discount['amount'],
+            $receiptNumber
         ]);
 
         $pdo->commit();
-        echo json_encode(['success' => true, 'order_id' => $orderId, 'receipt_number' => $data['receipt_number'] ?? '']);
+        echo json_encode([
+            'success' => true,
+            'order_id' => $orderId,
+            'receipt_number' => $receiptNumber,
+            'subtotal' => $subtotal,
+            'discount_amount' => $discount['amount'],
+            'grand_total' => $totalAmount,
+        ]);
     } catch (Exception $e) {
-        $pdo->rollBack();
+        if ($transactionStarted) {
+            $pdo->rollBack();
+        }
         echo json_encode(['success' => false, 'error' => $e->getMessage()]);
     }
     exit;
@@ -170,6 +313,17 @@ $categories = $stmt->fetchAll();
 $stmt = $pdo->query("SELECT p.*, c.name AS category_name FROM products p LEFT JOIN categories c ON p.category_id = c.category_id ORDER BY p.name");
 $products = $stmt->fetchAll();
 
+$stmt = $pdo->query("
+    SELECT code, name, type, value, minimum_purchase
+    FROM discounts
+    WHERE status = 'active'
+      AND value > 0
+      AND (valid_from IS NULL OR valid_from <= CURDATE())
+      AND (valid_until IS NULL OR valid_until >= CURDATE())
+    ORDER BY name
+");
+$posDiscounts = $stmt->fetchAll();
+
 $cashier_name = $_SESSION['full_name'] ?? 'Cashier';
 
 require_once __DIR__ . '/../../includes/header.php';
@@ -187,6 +341,11 @@ require_once __DIR__ . '/../../includes/header.php';
     --pos-gold-light: #e8d5a8;
     --pos-text-light: #b8a99a;
 }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(44,24,16,0.15); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(44,24,16,0.25); }
 
 body.pos-page {
     background: var(--pos-sidebar-bg) !important;
@@ -798,27 +957,43 @@ body.pos-page {
     font-weight: 500;
 }
 
+.pos-header-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.pos-clock {
+    font-size: 12px;
+    font-weight: 600;
+    color: #2c1810;
+    background: rgba(0,0,0,0.03);
+    padding: 3px 12px;
+    border-radius: 20px;
+    font-variant-numeric: tabular-nums;
+}
+
 .pos-products {
-    padding: 16px 20px 24px;
+    padding: 20px 24px 28px;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-    gap: 14px;
+    grid-template-columns: repeat(auto-fill, minmax(155px, 1fr));
+    gap: 18px;
 }
 
 .product-card {
     background: #fffdfb;
-    border-radius: 12px;
+    border-radius: 14px;
     box-shadow: 0 2px 8px rgba(44, 24, 16, 0.06);
     overflow: hidden;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: transform 0.25s ease, box-shadow 0.25s ease;
     border: 1px solid rgba(0,0,0,0.04);
     position: relative;
 }
 
 .product-card:hover {
-    transform: translateY(-3px);
-    box-shadow: 0 8px 24px rgba(44, 24, 16, 0.1);
+    transform: translateY(-5px);
+    box-shadow: 0 12px 32px rgba(44, 24, 16, 0.12);
     border-color: var(--pos-gold);
 }
 
@@ -836,12 +1011,19 @@ body.pos-page {
     justify-content: center;
     overflow: hidden;
     position: relative;
+    border-radius: 14px 14px 0 0;
 }
 
 .product-card .img-wrap img {
     width: 100%;
     height: 100%;
     object-fit: cover;
+    transition: transform 0.3s ease;
+    border-radius: 14px 14px 0 0;
+}
+
+.product-card:hover .img-wrap img {
+    transform: scale(1.06);
 }
 
 .product-card .img-wrap .no-img {
@@ -851,23 +1033,31 @@ body.pos-page {
 }
 
 .product-card .card-body {
-    padding: 10px 12px 12px;
+    padding: 12px 14px 14px;
 }
 
 .product-card .card-body h6 {
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 700;
     color: #2c1810;
-    margin: 0 0 3px;
+    margin: 0 0 2px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
+.product-category {
+    font-size: 10px;
+    color: #b8a99a;
+    margin-bottom: 5px;
+    font-weight: 500;
+}
+
 .product-card .card-body .price {
-    font-size: 15px;
-    font-weight: 700;
+    font-size: 16px;
+    font-weight: 800;
     color: var(--pos-gold);
+    margin-bottom: 6px;
 }
 
 .product-card .badge-avail {
@@ -875,10 +1065,11 @@ body.pos-page {
     top: 8px;
     right: 8px;
     font-size: 9px;
-    font-weight: 600;
-    padding: 3px 8px;
+    font-weight: 700;
+    padding: 3px 9px;
     border-radius: 20px;
     letter-spacing: 0.3px;
+    text-transform: uppercase;
 }
 
 .badge-avail.available {
@@ -889,6 +1080,27 @@ body.pos-page {
 .badge-avail.unavailable {
     background: #fce4ec;
     color: #c62828;
+}
+
+.oos-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(255,255,255,0.65);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    backdrop-filter: blur(2px);
+    border-radius: 14px 14px 0 0;
+}
+.oos-overlay span {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: #c62828;
+    background: rgba(255,255,255,0.8);
+    padding: 4px 12px;
+    border-radius: 6px;
 }
 
 .pos-cart {
@@ -1072,20 +1284,32 @@ body.pos-page {
 
 .cart-empty {
     text-align: center;
-    padding: 40px 20px;
+    padding: 50px 20px;
     color: #b8a99a;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 240px;
 }
 
 .cart-empty i {
-    font-size: 40px;
-    margin-bottom: 12px;
+    font-size: 48px;
+    margin-bottom: 16px;
     display: block;
-    opacity: 0.4;
+    opacity: 0.25;
 }
 
 .cart-empty p {
-    font-size: 13px;
-    margin: 0;
+    font-size: 14px;
+    margin: 0 0 4px;
+    color: #b8a99a;
+    font-weight: 500;
+}
+
+.cart-empty small {
+    font-size: 11px;
+    color: #d4c5b5;
 }
 
 .pos-cart-summary {
@@ -1685,6 +1909,29 @@ body.pos-page {
 .review-apply-btn:hover {
     box-shadow: 0 4px 16px rgba(78,52,46,0.3);
 }
+.discount-feedback {
+    display: none;
+    margin-top: 8px;
+    font-size: 12px;
+    font-weight: 600;
+}
+.discount-feedback.success,
+.discount-feedback.error {
+    display: block;
+}
+.discount-feedback.success {
+    color: #2E7D32;
+}
+.discount-feedback.error {
+    color: #C62828;
+}
+.discount-hint {
+    margin-top: 8px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: #8b7d6b;
+    word-break: break-word;
+}
 .cust-type-row {
     display: flex;
     gap: 18px;
@@ -1795,7 +2042,6 @@ body.pos-page {
             <div class="pos-cashier-info">
                 <div class="label">Cashier</div>
                 <div class="name"><?php echo htmlspecialchars($cashier_name); ?></div>
-                <div class="time" id="posClock"></div>
             </div>
         </div>
 
@@ -1830,24 +2076,14 @@ body.pos-page {
     <main class="pos-menu">
         <div class="pos-menu-header">
             <h2><i class="bi bi-menu-app me-2"></i>Menu</h2>
-            <span class="count" id="productCount"><?php echo count($products); ?> items</span>
+            <div class="pos-header-right">
+                <span class="count" id="productCount"><?php echo count($products); ?> products</span>
+                <span class="pos-clock" id="posClock"></span>
+            </div>
         </div>
         <div class="pos-products" id="productGrid">
             <?php foreach ($products as $product):
-                $productImg = !empty($product['image']) && file_exists(__DIR__ . '/../../uploads/products/' . $product['image'])
-                    ? BASE_URL . '/uploads/products/' . htmlspecialchars($product['image'])
-                    : null;
-                if (!$productImg) {
-                    $slug = strtolower(str_replace(' ', '_', $product['name']));
-                    $extensions = ['jpeg', 'jpg', 'webp', 'png'];
-                    foreach ($extensions as $ext) {
-                        $assetPath = __DIR__ . '/../../assets/images/' . $slug . '.' . $ext;
-                        if (file_exists($assetPath)) {
-                            $productImg = BASE_URL . '/assets/images/' . $slug . '.' . $ext;
-                            break;
-                        }
-                    }
-                }
+                $productImg = resolveProductImage($product['image'] ?? null, $product['name'], false);
                 $available = $product['status'] === 'available';
             ?>
             <div class="product-card<?php echo $available ? '' : ' unavailable'; ?>" data-id="<?php echo $product['product_id']; ?>" data-category="<?php echo $product['category_id']; ?>" data-category-name="<?php echo htmlspecialchars($product['category_name'] ?? ''); ?>" data-name="<?php echo htmlspecialchars($product['name']); ?>" data-price="<?php echo $product['price']; ?>" onclick="<?php echo $available ? "openCustomizationModal({$product['product_id']}, '" . htmlspecialchars(addslashes($product['name'])) . "', {$product['price']})" : ''; ?>">
@@ -1876,6 +2112,7 @@ body.pos-page {
                 </div>
                 <div class="card-body">
                     <h6><?php echo htmlspecialchars($product['name']); ?></h6>
+                    <div class="product-category"><?php echo htmlspecialchars($product['category_name'] ?? ''); ?></div>
                     <div class="price">₱<?php echo number_format($product['price'], 2); ?></div>
                 </div>
             </div>
@@ -1892,6 +2129,7 @@ body.pos-page {
             <div class="cart-empty" id="cartEmpty">
                 <i class="bi bi-cart-x"></i>
                 <p>Select products to start an order</p>
+                <small>Click on a menu item to add it</small>
             </div>
         </div>
         <div class="pos-cart-summary" id="cartSummary" style="display:none;">
@@ -2465,6 +2703,8 @@ body.pos-page {
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 <script>
 let cart = [];
+const availableDiscounts = <?php echo json_encode($posDiscounts, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+let discountState = { type: 'none', promoCode: '' };
 let currentCategory = 'all';
 
 function updateClock() {
@@ -2797,7 +3037,7 @@ function renderCart() {
     count.textContent = totalItems;
 
     if (cart.length === 0) {
-        container.innerHTML = '<div class="cart-empty" id="cartEmpty"><i class="bi bi-cart-x"></i><p>Select products to start an order</p></div>';
+        container.innerHTML = '<div class="cart-empty" id="cartEmpty"><i class="bi bi-cart-x"></i><p>Select products to start an order</p><small>Click on a menu item to add it</small></div>';
         summary.style.display = 'none';
         checkoutBtn.disabled = true;
         return;
@@ -2889,6 +3129,114 @@ function getItemImgHtml(id) {
     return '<svg viewBox="0 0 24 24" fill="none" stroke="#c8b8a8" stroke-width="1.5"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/><line x1="6" y1="1" x2="6" y2="4"/><line x1="10" y1="1" x2="10" y2="4"/><line x1="14" y1="1" x2="14" y2="4"/></svg>';
 }
 
+function roundMoney(value) {
+    return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function formatMoney(value) {
+    return '₱' + roundMoney(value).toFixed(2);
+}
+
+function getCartSubtotal() {
+    return roundMoney(cart.reduce((sum, item) => sum + item.price * item.qty, 0));
+}
+
+function findDiscountByCode(code) {
+    const normalized = String(code || '').toUpperCase();
+    return availableDiscounts.find(d => String(d.code).toUpperCase() === normalized) || null;
+}
+
+function discountValueLabel(discount) {
+    const value = parseFloat(discount.value) || 0;
+    if (discount.type === 'percentage') {
+        return String(roundMoney(value)) + '%';
+    }
+    return formatMoney(value);
+}
+
+function calculateDiscountPreview() {
+    const subtotal = getCartSubtotal();
+    const preview = {
+        subtotal: subtotal,
+        discountAmount: 0,
+        grandTotal: subtotal,
+        vat: roundMoney(subtotal - subtotal / 1.12),
+        label: 'None',
+        message: '',
+        selectionMode: 'none',
+        selectionCode: '',
+    };
+
+    if (discountState.type === 'none') {
+        return preview;
+    }
+
+    const isPromo = discountState.type === 'promo';
+    const code = isPromo ? String(discountState.promoCode || '').trim().toUpperCase() : String(discountState.type).toUpperCase();
+    preview.selectionMode = isPromo ? 'promo' : 'category';
+    preview.selectionCode = code;
+
+    if (!code) {
+        preview.message = 'Enter a promo code to apply it.';
+        return preview;
+    }
+
+    const discount = findDiscountByCode(code);
+    if (!discount) {
+        preview.message = 'That discount code is not currently active.';
+        return preview;
+    }
+
+    const minimumPurchase = parseFloat(discount.minimum_purchase) || 0;
+    if (subtotal + 0.001 < minimumPurchase) {
+        preview.message = 'Minimum purchase for ' + discount.name + ' is ' + formatMoney(minimumPurchase) + '.';
+        return preview;
+    }
+
+    const rawValue = parseFloat(discount.value) || 0;
+    let amount = discount.type === 'percentage'
+        ? subtotal * (Math.min(rawValue, 100) / 100)
+        : rawValue;
+
+    amount = roundMoney(Math.min(subtotal, Math.max(0, amount)));
+    preview.discountAmount = amount;
+    preview.grandTotal = roundMoney(subtotal - amount);
+    preview.vat = roundMoney(preview.grandTotal - preview.grandTotal / 1.12);
+    preview.label = discount.name;
+    preview.message = discount.name + ' applied: ' + discountValueLabel(discount) + '.';
+    return preview;
+}
+
+function updateReviewTotals() {
+    const preview = calculateDiscountPreview();
+    const setText = (id, value) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = value;
+    };
+
+    setText('reviewSubtotal', formatMoney(preview.subtotal));
+    setText('reviewDiscountDisplay', formatMoney(preview.discountAmount));
+    setText('reviewVat', formatMoney(preview.vat));
+    setText('reviewGrandTotal', formatMoney(preview.grandTotal));
+
+    const discountType = document.getElementById('discountType');
+    if (discountType) discountType.value = discountState.type;
+
+    const promoCodeRow = document.getElementById('promoCodeRow');
+    if (promoCodeRow) promoCodeRow.style.display = discountState.type === 'promo' ? 'flex' : 'none';
+
+    const promoCodeInput = document.getElementById('promoCodeInput');
+    if (promoCodeInput) promoCodeInput.value = discountState.promoCode;
+
+    const feedback = document.getElementById('discountFeedback');
+    if (feedback) {
+        feedback.textContent = preview.message;
+        feedback.className = 'discount-feedback' + (preview.discountAmount > 0 ? ' success' : preview.message ? ' error' : '');
+    }
+
+    return preview;
+}
+
 function renderReviewBody() {
     const sizeLabel = { small:'Small', medium:'Medium', large:'Large' };
     const tempLabel = { hot:'Hot', iced:'Iced' };
@@ -2897,18 +3245,20 @@ function renderReviewBody() {
     cart.forEach((item, i) => {
         itemsHtml += buildReviewCardHtml(item, i, getItemImgHtml, sizeLabel, tempLabel, iceLabel);
     });
-    const total = cart.reduce((s, item) => s + item.price * item.qty, 0);
-    const vatExclusive = total / 1.12;
-    const tax = total - vatExclusive;
+
+    const activeCodes = availableDiscounts.length
+        ? 'Active codes: ' + availableDiscounts.map(d => String(d.code).toUpperCase()).join(', ')
+        : 'No discount codes are currently active.';
+
     return `
         <div style="margin-bottom:8px;">${itemsHtml}</div>
         <div class="card review-summary-card">
             <div class="card-body">
                 <div class="rsc-header">Order Summary</div>
-                <div class="rsc-row"><span>Subtotal</span><span id="reviewSubtotal">₱${total.toFixed(2)}</span></div>
+                <div class="rsc-row"><span>Subtotal</span><span id="reviewSubtotal">₱0.00</span></div>
                 <div class="rsc-row"><span>Discount</span><span id="reviewDiscountDisplay">₱0.00</span></div>
-                <div class="rsc-row"><span>VAT</span><span id="reviewVat">₱${tax.toFixed(2)}</span></div>
-                <div class="rsc-row rsc-grand-total"><span>Grand Total</span><span id="reviewGrandTotal">₱${total.toFixed(2)}</span></div>
+                <div class="rsc-row"><span>VAT</span><span id="reviewVat">₱0.00</span></div>
+                <div class="rsc-row rsc-grand-total"><span>Grand Total</span><span id="reviewGrandTotal">₱0.00</span></div>
             </div>
         </div>
 
@@ -2924,9 +3274,11 @@ function renderReviewBody() {
                     <option value="promo">Promo Code</option>
                 </select>
                 <div class="promo-row" id="promoCodeRow" style="display:none;">
-                    <input type="text" class="review-input" id="promoCodeInput" placeholder="Enter promo code">
+                    <input type="text" class="review-input" id="promoCodeInput" placeholder="Enter promo code" onkeydown="if(event.key==='Enter'){event.preventDefault();applyPromoCode();}">
                     <button class="review-apply-btn" onclick="applyPromoCode()">Apply</button>
                 </div>
+                <div class="discount-feedback" id="discountFeedback"></div>
+                <div class="discount-hint">${activeCodes}</div>
             </div>
         </div>
 
@@ -2946,6 +3298,7 @@ function renderReviewBody() {
 
 function openReviewModal() {
     document.getElementById('reviewModalBody').innerHTML = renderReviewBody();
+    updateReviewTotals();
     const modal = new bootstrap.Modal(document.getElementById('reviewModal'));
     modal.show();
 }
@@ -2954,16 +3307,20 @@ function refreshReviewBody() {
     const modalEl = document.getElementById('reviewModal');
     if (!modalEl.classList.contains('show')) return;
     document.getElementById('reviewModalBody').innerHTML = renderReviewBody();
+    updateReviewTotals();
 }
 
 function onDiscountTypeChange() {
-    const val = document.getElementById('discountType').value;
-    document.getElementById('promoCodeRow').style.display = val === 'promo' ? 'flex' : 'none';
+    const select = document.getElementById('discountType');
+    discountState.type = select ? select.value : 'none';
+    updateReviewTotals();
 }
 
 function applyPromoCode() {
-    const code = document.getElementById('promoCodeInput').value.trim();
-    if (!code) return;
+    const input = document.getElementById('promoCodeInput');
+    discountState.promoCode = input ? input.value.trim().toUpperCase() : '';
+    discountState.type = 'promo';
+    updateReviewTotals();
 }
 
 function onCustTypeChange() {
@@ -2972,6 +3329,8 @@ function onCustTypeChange() {
 }
 
 document.getElementById('reviewProceedBtn').addEventListener('click', function() {
+    updateReviewTotals();
+
     function readVal(id) {
         const el = document.getElementById(id);
         return el ? parseFloat(el.textContent.replace(/[₱,]/g, '')) || 0 : 0;
@@ -3017,15 +3376,14 @@ document.getElementById('processPaymentBtn').addEventListener('click', function(
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Processing...';
 
-    const gtEl = document.getElementById('pmtGrandTotal');
-    const grandTotal = parseFloat(gtEl.textContent.replace(/[₱,]/g, '')) || 0;
+    const preview = updateReviewTotals();
     const pmtMethod = document.querySelector('input[name="pmtMethod"]:checked');
-    const discountType = document.getElementById('discountType') ? document.getElementById('discountType').value : 'none';
     const cashReceived = parseFloat(document.getElementById('cashReceived').value) || 0;
     const changeDue = parseFloat(document.getElementById('changeDisplay').textContent.replace(/[₱,]/g, '')) || 0;
     const custType = document.querySelector('input[name="custType"]:checked');
-    const customerName = (custType && custType.value === 'registered' && document.getElementById('customerSearchInput').value.trim())
-        ? document.getElementById('customerSearchInput').value.trim() : 'Walk-in Customer';
+    const customerSearchInput = document.getElementById('customerSearchInput');
+    const customerName = (custType && custType.value === 'registered' && customerSearchInput && customerSearchInput.value.trim())
+        ? customerSearchInput.value.trim() : 'Walk-in Customer';
 
     const now = new Date();
     const dateStr = now.toLocaleDateString('en-PH', { year:'numeric', month:'long', day:'numeric' }) + ' ' + now.toLocaleTimeString('en-PH', { hour:'2-digit', minute:'2-digit' });
@@ -3044,11 +3402,6 @@ document.getElementById('processPaymentBtn').addEventListener('click', function(
         addon_ids: item.addons || []
     }));
 
-    function readVal(id) {
-        const el = document.getElementById(id);
-        return el ? parseFloat(el.textContent.replace(/[₱,]/g, '')) || 0 : 0;
-    }
-
     fetch('pos.php?action=save_order', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3058,19 +3411,19 @@ document.getElementById('processPaymentBtn').addEventListener('click', function(
             payment_method: pmtMethod ? pmtMethod.value : 'cash',
             cash_received: cashReceived || null,
             change_due: changeDue || null,
-            discount_type: discountType !== 'none' && discountType !== 'promo' ? discountType : null,
-            discount_amount: discountType !== 'none' ? readVal('reviewDiscountDisplay') : 0,
+            discount_mode: preview.selectionMode,
+            discount_code: preview.selectionCode,
             reference_number: receiptNum,
             receipt_number: receiptNum,
-            grand_total: grandTotal
+            grand_total: preview.grandTotal
         })
     })
     .then(res => res.json())
     .then(result => {
         if (result.success) {
-            document.getElementById('sReceipt').textContent = receiptNum;
+            document.getElementById('sReceipt').textContent = result.receipt_number || receiptNum;
             document.getElementById('sDate').textContent = dateStr;
-            document.getElementById('sTotal').textContent = '₱' + grandTotal.toFixed(2);
+            document.getElementById('sTotal').textContent = formatMoney(result.grand_total);
 
             const pmtModal = bootstrap.Modal.getInstance(document.getElementById('paymentModal'));
             if (pmtModal) pmtModal.hide();
@@ -3096,6 +3449,7 @@ document.getElementById('processPaymentBtn').addEventListener('click', function(
 
 document.getElementById('newOrderBtn').addEventListener('click', function() {
     cart = [];
+    discountState = { type: 'none', promoCode: '' };
     renderCart();
     const successModal = bootstrap.Modal.getInstance(document.getElementById('successModal'));
     if (successModal) successModal.hide();

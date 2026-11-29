@@ -24,27 +24,49 @@ INSERT INTO products (name, description, price, category_id, status) VALUES
 ('Croissant', 'Butter croissant', 70.00, 3, 'available'),
 ('Blueberry Muffin', 'Soft blueberry muffin', 60.00, 3, 'available');
 
-INSERT INTO ingredients (name, stock_quantity, unit, min_stock_level) VALUES
-('Coffee Beans', 5000, 'grams', 1000),
-('Milk', 8000, 'ml', 2000),
-('Sugar', 3000, 'grams', 500),
-('Vanilla Syrup', 1000, 'ml', 200),
-('Caramel Syrup', 800, 'ml', 200),
-('Chocolate Syrup', 600, 'ml', 200),
-('Matcha Powder', 400, 'grams', 100),
-('Ice', 10000, 'grams', 3000),
-('Croissant Dough', 10, 'pieces', 5),
-('Blueberry Muffin', 8, 'pieces', 5);
+INSERT INTO ingredients (name, category, stock_quantity, unit, min_stock_level) VALUES
+('Coffee Beans', 'Coffee Beans', 5000, 'grams', 1000),
+('Milk', 'Dairy', 8000, 'ml', 2000),
+('Sugar', 'Sweeteners', 3000, 'grams', 500),
+('Vanilla Syrup', 'Syrups', 1000, 'ml', 200),
+('Caramel Syrup', 'Syrups', 800, 'ml', 200),
+('Chocolate Syrup', 'Syrups', 600, 'ml', 200),
+('Matcha Powder', 'Powders', 400, 'grams', 100),
+('Ice', 'Other', 10000, 'grams', 3000),
+('Croissant Dough', 'Bakery', 10, 'pieces', 5),
+('Blueberry Muffin', 'Bakery', 8, 'pieces', 5);
 
-INSERT INTO orders (customer_name, user_id, total_amount, status, created_at) VALUES
-('Maria Santos', 1, 230.00, 'completed', '2026-07-27 08:15:00'),
-('Juan Dela Cruz', 1, 180.00, 'completed', '2026-07-27 09:30:00'),
-('Walk-in Customer', 1, 100.00, 'pending', '2026-07-27 10:00:00'),
-('Ana Gonzales', 1, 260.00, 'preparing', '2026-07-27 10:15:00'),
-('Pedro Reyes', 1, 130.00, 'ready', '2026-07-27 10:30:00'),
-('Walk-in Customer', 1, 200.00, 'pending', '2026-07-27 10:45:00'),
-('Lisa Chan', 1, 310.00, 'completed', '2026-07-27 11:00:00'),
-('Carlos Mendoza', 1, 150.00, 'completed', '2026-07-26 14:00:00');
+INSERT INTO product_ingredients (product_id, ingredient_id, quantity) VALUES
+(1, 1, 18),
+(2, 1, 18), (2, 2, 180),
+(3, 1, 18), (3, 2, 120),
+(4, 1, 18), (4, 2, 180), (4, 4, 15), (4, 5, 15),
+(5, 1, 18), (5, 2, 150), (5, 3, 10),
+(6, 1, 18), (6, 2, 150), (6, 6, 20), (6, 8, 150),
+(7, 1, 18), (7, 2, 150), (7, 5, 20), (7, 8, 150),
+(8, 1, 18), (8, 2, 150), (8, 6, 15), (8, 8, 150),
+(9, 7, 5), (9, 2, 180),
+(10, 3, 10), (10, 8, 150),
+(11, 9, 1),
+(12, 10, 1);
+
+INSERT INTO customers (customer_id, name, status) VALUES
+(1, 'Maria Santos', 'active'),
+(2, 'Juan Dela Cruz', 'active'),
+(3, 'Ana Gonzales', 'active'),
+(4, 'Pedro Reyes', 'active'),
+(5, 'Lisa Chan', 'active'),
+(6, 'Carlos Mendoza', 'active');
+
+INSERT INTO orders (customer_name, customer_id, user_id, total_amount, status, created_at) VALUES
+('Maria Santos', 1, 1, 230.00, 'completed', '2026-07-27 08:15:00'),
+('Juan Dela Cruz', 2, 1, 180.00, 'completed', '2026-07-27 09:30:00'),
+('Walk-in Customer', NULL, 1, 100.00, 'pending', '2026-07-27 10:00:00'),
+('Ana Gonzales', 3, 1, 260.00, 'preparing', '2026-07-27 10:15:00'),
+('Pedro Reyes', 4, 1, 130.00, 'ready', '2026-07-27 10:30:00'),
+('Walk-in Customer', NULL, 1, 200.00, 'pending', '2026-07-27 10:45:00'),
+('Lisa Chan', 5, 1, 310.00, 'completed', '2026-07-27 11:00:00'),
+('Carlos Mendoza', 6, 1, 150.00, 'completed', '2026-07-26 14:00:00');
 
 INSERT INTO order_items (order_id, product_id, product_name, quantity, price) VALUES
 (1, 3, 'Cappuccino', 1, 100.00),
@@ -67,3 +89,9 @@ INSERT INTO transactions (order_id, amount, payment_method, created_at) VALUES
 (2, 180.00, 'gcash', '2026-07-27 09:30:00'),
 (7, 310.00, 'card', '2026-07-27 11:00:00'),
 (8, 150.00, 'cash', '2026-07-26 14:00:00');
+
+INSERT INTO discounts (discount_id, name, code, description, type, value, minimum_purchase, status) VALUES
+(1, 'Senior Citizen Discount', 'SENIOR', 'Configure the value to enable this POS discount.', 'percentage', 0, 0, 'inactive'),
+(2, 'PWD Discount', 'PWD', 'Configure the value to enable this POS discount.', 'percentage', 0, 0, 'inactive'),
+(3, 'Student Discount', 'STUDENT', 'Configure the value to enable this POS discount.', 'percentage', 0, 0, 'inactive'),
+(4, 'Employee Discount', 'EMPLOYEE', 'Configure the value to enable this POS discount.', 'percentage', 0, 0, 'inactive');

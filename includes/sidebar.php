@@ -1,3 +1,8 @@
+<?php
+$sidebarCurrentPage = basename($_SERVER['PHP_SELF']);
+$inventoryPages = ['inventory.php', 'ingredients.php', 'suppliers.php', 'supplier_details.php'];
+$inventoryActive = in_array($sidebarCurrentPage, $inventoryPages, true);
+?>
 <aside class="sidebar" id="sidebar">
     <div class="sidebar-brand">
         <span><?= APP_NAME ?></span>
@@ -22,32 +27,35 @@
             </span>
             <span class="link-text">Products</span>
         </a>
-        <a href="<?= BASE_URL ?>/modules/categories/categories.php" class="sidebar-link">
-            <span class="link-icon">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V5a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v4"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/><path d="M4 11v2h16v-2"/></svg>
-            </span>
-            <span class="link-text">Categories</span>
-        </a>
         <div class="sidebar-section-label">Operations</div>
-        <a href="<?= BASE_URL ?>/modules/inventory/inventory.php" class="sidebar-link">
-            <span class="link-icon">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
-            </span>
-            <span class="link-text">Inventory</span>
-        </a>
-        <a href="<?= BASE_URL ?>/modules/inventory/ingredients.php" class="sidebar-link" style="padding-left:52px;font-size:11px;">
-            <span class="link-text">— Ingredients</span>
-        </a>
-        <a href="<?= BASE_URL ?>/modules/inventory/suppliers.php" class="sidebar-link" style="padding-left:52px;font-size:11px;">
-            <span class="link-text">— Suppliers</span>
-        </a>
+        <details class="sidebar-dropdown" <?= $inventoryActive ? 'open' : '' ?>>
+            <summary class="sidebar-link sidebar-dropdown-toggle<?= $inventoryActive ? ' active' : '' ?>" aria-controls="inventorySubmenu">
+                <span class="link-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+                </span>
+                <span class="link-text">Inventory</span>
+                <span class="sidebar-caret" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                </span>
+            </summary>
+            <div class="sidebar-submenu" id="inventorySubmenu">
+                <a href="<?= BASE_URL ?>/modules/inventory/ingredients.php" class="sidebar-submenu-link<?= $sidebarCurrentPage === 'ingredients.php' ? ' active' : '' ?>">
+                    <span class="submenu-dot" aria-hidden="true"></span>
+                    <span>Ingredients</span>
+                </a>
+                <a href="<?= BASE_URL ?>/modules/inventory/suppliers.php" class="sidebar-submenu-link<?= in_array($sidebarCurrentPage, ['suppliers.php', 'supplier_details.php'], true) ? ' active' : '' ?>">
+                    <span class="submenu-dot" aria-hidden="true"></span>
+                    <span>Suppliers</span>
+                </a>
+            </div>
+        </details>
         <a href="<?= BASE_URL ?>/modules/orders/orders.php" class="sidebar-link">
             <span class="link-icon">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
             </span>
             <span class="link-text">Orders</span>
         </a>
-        <a href="<?= BASE_URL ?>/modules/customers/customers.php" class="sidebar-link">
+        <a href="<?= BASE_URL ?>/modules/customers/customers.php" class="sidebar-link<?= in_array($sidebarCurrentPage, ['customers.php', 'customer_details.php', 'customer_history.php'], true) ? ' active' : '' ?>">
             <span class="link-icon">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
             </span>

@@ -9,10 +9,11 @@ DROP TABLE IF EXISTS transactions;
 DROP TABLE IF EXISTS order_items;
 DROP TABLE IF EXISTS orders;
 DROP TABLE IF EXISTS product_ingredients;
+DROP TABLE IF EXISTS supplier_ingredients;
 DROP TABLE IF EXISTS products;
 DROP TABLE IF EXISTS categories;
-DROP TABLE IF EXISTS suppliers;
 DROP TABLE IF EXISTS ingredients;
+DROP TABLE IF EXISTS suppliers;
 DROP TABLE IF EXISTS users;
 
 CREATE TABLE users (
@@ -54,25 +55,67 @@ CREATE TABLE products (
 CREATE TABLE ingredients (
     ingredient_id   INT           AUTO_INCREMENT PRIMARY KEY,
     name            VARCHAR(100)  NOT NULL UNIQUE,
+    category        ENUM(
+        'Coffee Beans',
+        'Dairy',
+        'Syrups',
+        'Sweeteners',
+        'Powders',
+        'Tea',
+        'Fruits',
+        'Bakery',
+        'Packaging',
+        'Other'
+    ) NOT NULL DEFAULT 'Other',
     stock_quantity  DECIMAL(10,2) NOT NULL DEFAULT 0,
     unit            VARCHAR(20)   NOT NULL DEFAULT 'pieces',
     min_stock_level   DECIMAL(10,2) NOT NULL DEFAULT 10,
+    cost_per_unit     DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    supplier_id       INT           DEFAULT NULL,
     expiration_date   DATE          DEFAULT NULL,
     last_restocked_at TIMESTAMP     NULL DEFAULT NULL,
     created_at        TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
-    updated_at        TIMESTAMP     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    updated_at        TIMESTAMP     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY idx_ingredients_supplier (supplier_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE suppliers (
     supplier_id    INT          AUTO_INCREMENT PRIMARY KEY,
     name           VARCHAR(100) NOT NULL,
+    category       ENUM(
+        'Coffee Beans',
+        'Dairy Products',
+        'Syrups',
+        'Sweeteners',
+        'Baking Supplies',
+        'Packaging',
+        'General Supplies',
+        'Other'
+    ) NOT NULL DEFAULT 'Other',
     contact_person VARCHAR(100) DEFAULT NULL,
     phone          VARCHAR(20)  DEFAULT NULL,
     email          VARCHAR(100) DEFAULT NULL,
     address        TEXT         DEFAULT NULL,
+    products_supplied TEXT      DEFAULT NULL,
+    notes          TEXT         DEFAULT NULL,
     status         ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
     created_at     TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,
-    updated_at     TIMESTAMP    DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    updated_at     TIMESTAMP    DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_suppliers_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE ingredients
+    ADD CONSTRAINT fk_ingredients_supplier
+        FOREIGN KEY (supplier_id) REFERENCES suppliers(supplier_id) ON DELETE SET NULL;
+
+CREATE TABLE supplier_ingredients (
+    supplier_ingredient_id INT AUTO_INCREMENT PRIMARY KEY,
+    supplier_id            INT NOT NULL,
+    ingredient_id          INT NOT NULL,
+    created_at             TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_supplier_ingredient (supplier_id, ingredient_id),
+    FOREIGN KEY (supplier_id)   REFERENCES suppliers(supplier_id)   ON DELETE CASCADE,
+    FOREIGN KEY (ingredient_id) REFERENCES ingredients(ingredient_id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE stock_movements (
@@ -97,14 +140,31 @@ CREATE TABLE product_ingredients (
     FOREIGN KEY (ingredient_id) REFERENCES ingredients(ingredient_id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE customers (
+    customer_id INT           AUTO_INCREMENT PRIMARY KEY,
+    name        VARCHAR(100)  NOT NULL,
+    email       VARCHAR(100)  DEFAULT NULL,
+    phone       VARCHAR(20)   DEFAULT NULL,
+    address     TEXT          DEFAULT NULL,
+    notes       TEXT          DEFAULT NULL,
+    status      ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
+    created_at  TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
+    updated_at  TIMESTAMP     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_customers_name (name),
+    UNIQUE KEY uq_customers_email (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE orders (
     order_id     INT           AUTO_INCREMENT PRIMARY KEY,
     customer_name VARCHAR(100) DEFAULT 'Walk-in Customer',
+    customer_id  INT           DEFAULT NULL,
     user_id      INT           DEFAULT NULL,
     total_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
     status       ENUM('pending', 'preparing', 'ready', 'completed', 'cancelled') NOT NULL DEFAULT 'pending',
     created_at   TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
     updated_at   TIMESTAMP     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY idx_orders_customer_id (customer_id),
+    FOREIGN KEY (customer_id) REFERENCES customers(customer_id) ON DELETE SET NULL ON UPDATE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -126,4 +186,20 @@ CREATE TABLE transactions (
     payment_method ENUM('cash', 'card', 'gcash', 'maya') NOT NULL DEFAULT 'cash',
     created_at     TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (order_id) REFERENCES orders(order_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE discounts (
+    discount_id      INT           AUTO_INCREMENT PRIMARY KEY,
+    name             VARCHAR(100)  NOT NULL,
+    code             VARCHAR(40)   NOT NULL,
+    description      TEXT          DEFAULT NULL,
+    type             ENUM('percentage', 'fixed') NOT NULL DEFAULT 'percentage',
+    value            DECIMAL(10,2) NOT NULL DEFAULT 0,
+    minimum_purchase DECIMAL(10,2) NOT NULL DEFAULT 0,
+    valid_from       DATE          DEFAULT NULL,
+    valid_until      DATE          DEFAULT NULL,
+    status           ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
+    created_at       TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
+    updated_at       TIMESTAMP     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_discounts_code (code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -44,12 +44,33 @@ $queueNum = str_pad($orderId, 3, '0', STR_PAD_LEFT);
 $shopName = 'Brew & Bean';
 $shopAddress = '123 Coffee Lane, Groundsville';
 $shopContact = '(02) 1234-5678';
-$grandTotal = number_format((float)$order['total_amount'], 2);
-$subtotal = number_format((float)$order['total_amount'], 2);
-$discountAmount = (float)($order['discount_amount'] ?? 0);
-$discountLabel = $order['discount_type'] ? ucfirst($order['discount_type']) : '';
-$vatExclusive = (float)$order['total_amount'] / 1.12;
-$vat = (float)$order['total_amount'] - $vatExclusive;
+
+$discountAmount = round((float)($order['discount_amount'] ?? 0), 2);
+$grandTotalAmount = round((float)($order['total_amount'] ?? $order['amount'] ?? 0), 2);
+
+$subtotalAmount = 0;
+foreach ($items as $item) {
+    $subtotalAmount += (int)($item['quantity'] ?? 1) * (float)($item['price'] ?? 0);
+}
+$subtotalAmount = round($subtotalAmount, 2);
+if ($subtotalAmount <= 0) {
+    $subtotalAmount = round($grandTotalAmount + $discountAmount, 2);
+}
+
+$vatExclusive = $grandTotalAmount / 1.12;
+$vat = $grandTotalAmount - $vatExclusive;
+
+$discountTypeRaw = trim((string)($order['discount_type'] ?? ''));
+if (stripos($discountTypeRaw, 'promo:') === 0) {
+    $discountLabel = 'Promo (' . strtoupper(substr($discountTypeRaw, 6)) . ')';
+} elseif ($discountTypeRaw !== '') {
+    $discountLabel = ucfirst(strtolower($discountTypeRaw));
+} else {
+    $discountLabel = '';
+}
+
+$grandTotal = number_format($grandTotalAmount, 2);
+$subtotal = number_format($subtotalAmount, 2);
 $cashReceived = $order['cash_received'] ? number_format((float)$order['cash_received'], 2) : '—';
 $changeDue = $order['change_due'] ? number_format((float)$order['change_due'], 2) : '—';
 $pmtMethod = $order['payment_method'] ? ucfirst($order['payment_method']) : 'Cash';
@@ -276,7 +297,7 @@ body {
 <div class="totals">
     <div class="total-row">
         <span>Subtotal</span>
-        <span>₱<?php echo $grandTotal; ?></span>
+        <span>₱<?php echo $subtotal; ?></span>
     </div>
 
     <?php if ($discountAmount > 0): ?>
