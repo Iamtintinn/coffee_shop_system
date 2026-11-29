@@ -62,7 +62,7 @@ $vat = $grandTotalAmount - $vatExclusive;
 
 $discountTypeRaw = trim((string)($order['discount_type'] ?? ''));
 if (stripos($discountTypeRaw, 'promo:') === 0) {
-    $discountLabel = 'Promo (' . strtoupper(substr($discountTypeRaw, 6)) . ')';
+    $discountLabel = 'Promo ' . strtoupper(substr($discountTypeRaw, 6));
 } elseif ($discountTypeRaw !== '') {
     $discountLabel = ucfirst(strtolower($discountTypeRaw));
 } else {
