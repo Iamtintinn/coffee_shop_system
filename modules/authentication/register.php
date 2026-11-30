@@ -26,7 +26,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors[] = 'Please enter a valid email address';
     }
 
-    $allowed_roles = ['admin', 'manager', 'cashier'];
+    $allowed_roles = ['admin', 'manager', 'cashier', 'cook'];
     if (!in_array($role, $allowed_roles)) {
         $errors[] = 'Please select a valid role';
     }
@@ -180,6 +180,7 @@ require_once __DIR__ . '/../../includes/header.php';
                             <select id="role" name="role" required>
                                 <option value="">Select role</option>
                                 <option value="cashier" <?= ($_POST['role'] ?? '') === 'cashier' ? 'selected' : '' ?>>Cashier</option>
+                                <option value="cook" <?= ($_POST['role'] ?? '') === 'cook' ? 'selected' : '' ?>>Cook</option>
                                 <option value="admin" <?= ($_POST['role'] ?? '') === 'admin' ? 'selected' : '' ?>>Admin</option>
                                 <option value="manager" <?= ($_POST['role'] ?? '') === 'manager' ? 'selected' : '' ?>>Manager</option>
                             </select>

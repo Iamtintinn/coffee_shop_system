@@ -13,9 +13,15 @@ document.addEventListener('DOMContentLoaded', function () {
 
     var sidebarToggle = document.getElementById('sidebarToggle');
     var sidebar = document.getElementById('sidebar');
+    var body = document.body;
     if (sidebarToggle && sidebar) {
         sidebarToggle.addEventListener('click', function () {
-            sidebar.classList.toggle('open');
+            if (window.innerWidth <= 1024) {
+                sidebar.classList.toggle('open');
+                return;
+            }
+            body.classList.toggle('sidebar-collapsed');
+            try { localStorage.setItem('sidebarCollapsed', body.classList.contains('sidebar-collapsed') ? '1' : '0'); } catch (e) {}
         });
     }
 

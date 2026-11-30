@@ -495,7 +495,7 @@ html, body {
     <div class="kq-header-right">
         <span class="kq-clock" id="kqClock"></span>
         <button class="kq-back-btn" onclick="openOrderHistory()"><i class="bi bi-clock-history me-1"></i>Order History</button>
-        <a href="pos.php" class="kq-back-btn"><i class="bi bi-arrow-left"></i>Back to POS</a>
+        <a href="<?= BASE_URL ?>/modules/dashboard/dashboard.php" class="kq-back-btn"><i class="bi bi-arrow-left"></i>Dashboard</a>
     </div>
 </div>
 

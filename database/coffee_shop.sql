@@ -22,12 +22,18 @@ CREATE TABLE users (
     email      VARCHAR(100)    NOT NULL UNIQUE,
     password   VARCHAR(255)    NOT NULL,
     full_name  VARCHAR(100)    DEFAULT NULL,
+    first_name VARCHAR(50)     DEFAULT NULL,
+    middle_name VARCHAR(50)    DEFAULT NULL,
+    last_name  VARCHAR(50)     DEFAULT NULL,
     role       ENUM('admin', 'manager', 'cashier') NOT NULL DEFAULT 'cashier',
     address    TEXT            DEFAULT NULL,
     phone      VARCHAR(20)     DEFAULT NULL,
     age        INT             DEFAULT NULL,
     id_upload  VARCHAR(255)    DEFAULT NULL,
+    profile_image VARCHAR(255) DEFAULT NULL,
     status     ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
+    must_change_password TINYINT(1) NOT NULL DEFAULT 0,
+    last_login TIMESTAMP       NULL DEFAULT NULL,
     created_at TIMESTAMP       DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP       DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -202,4 +208,40 @@ CREATE TABLE discounts (
     created_at       TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
     updated_at       TIMESTAMP     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY uq_discounts_code (code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE user_preferences (
+    user_id INT NOT NULL PRIMARY KEY,
+    theme ENUM('light','dark') NOT NULL DEFAULT 'light',
+    sidebar_collapsed TINYINT(1) NOT NULL DEFAULT 0,
+    notifications_enabled TINYINT(1) NOT NULL DEFAULT 1,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_user_preferences_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE activity_logs
+  ADD COLUMN ip_address VARCHAR(45) NULL AFTER description,
+  ADD COLUMN user_agent VARCHAR(255) NULL AFTER ip_address,
+  ADD COLUMN status ENUM('success','failed') NOT NULL DEFAULT 'success' AFTER user_agent;
+
+CREATE TABLE user_sessions (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  session_id VARCHAR(128) NOT NULL,
+  session_token_hash CHAR(64) NOT NULL,
+  ip_address VARCHAR(45) NULL,
+  user_agent VARCHAR(255) NULL,
+  device_name VARCHAR(100) NULL,
+  browser_name VARCHAR(100) NULL,
+  os_name VARCHAR(100) NULL,
+  location VARCHAR(150) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  last_active_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  revoked_at TIMESTAMP NULL DEFAULT NULL,
+  revoked_by_session_id VARCHAR(128) NULL,
+  is_current TINYINT(1) NOT NULL DEFAULT 0,
+  UNIQUE KEY uq_user_sessions_session_id (session_id),
+  KEY idx_user_sessions_user_active (user_id, revoked_at, last_active_at),
+  KEY idx_user_sessions_token (session_token_hash),
+  CONSTRAINT fk_user_sessions_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

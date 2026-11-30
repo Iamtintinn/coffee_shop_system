@@ -313,6 +313,20 @@ $categories = $stmt->fetchAll();
 $stmt = $pdo->query("SELECT p.*, c.name AS category_name FROM products p LEFT JOIN categories c ON p.category_id = c.category_id ORDER BY p.name");
 $products = $stmt->fetchAll();
 
+$posPourProducts = [];
+foreach ($products as $product) {
+    if (($product['status'] ?? '') !== 'available') {
+        continue;
+    }
+    $posPourProducts[] = [
+        'id' => (int) $product['product_id'],
+        'name' => (string) $product['name'],
+        'price' => (float) $product['price'],
+        'categoryId' => (int) ($product['category_id'] ?? 0),
+        'categoryName' => (string) ($product['category_name'] ?? ''),
+    ];
+}
+
 $stmt = $pdo->query("
     SELECT code, name, type, value, minimum_purchase
     FROM discounts
@@ -330,6 +344,7 @@ require_once __DIR__ . '/../../includes/header.php';
 ?>
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
 <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
+<link href="<?= BASE_URL ?>/assets/pos-ui/pos-pour.css" rel="stylesheet">
 
 <style>
 :root {
@@ -2052,7 +2067,7 @@ body.pos-page {
             </div>
         </div>
 
-        <a href="kitchen_queue.php" class="pos-kq-link"><i class="bi bi-clipboard-check me-1"></i>Kitchen Queue</a>
+
 
         <div class="pos-sidebar-tabs">
             <button class="s-tab active" data-stab="menu" onclick="switchSTab('menu', this)"><i class="bi bi-menu-app me-1"></i>Menu</button>
@@ -2081,7 +2096,8 @@ body.pos-page {
                 <span class="pos-clock" id="posClock"></span>
             </div>
         </div>
-        <div class="pos-products" id="productGrid">
+        <div id="pos-pour-root" class="pos-pour-root"></div>
+        <div class="pos-products" id="productGrid" style="display:none;" aria-hidden="true">
             <?php foreach ($products as $product):
                 $productImg = resolveProductImage($product['image'] ?? null, $product['name'], false);
                 $available = $product['status'] === 'available';
@@ -3648,5 +3664,10 @@ function toggleHistCollapse(card) {
     }
 }
 </script>
+
+<script>
+window.__POS_POUR_ITEMS__ = <?php echo json_encode($posPourProducts, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+</script>
+<script src="<?= BASE_URL ?>/assets/pos-ui/pos-pour.js" defer></script>
 
 <?php require_once __DIR__ . '/../../includes/footer.php'; ?>

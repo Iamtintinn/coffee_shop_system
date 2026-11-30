@@ -19,6 +19,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
         $result = login($username, $password);
         if ($result['success']) {
+            if (!empty($result['must_change_password'])) {
+                redirect(BASE_URL . '/modules/authentication/change_password.php');
+            }
             redirect(BASE_URL . '/modules/dashboard/dashboard.php');
         } else {
             $error = $result['message'];
