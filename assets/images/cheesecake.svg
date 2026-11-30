@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 360" fill="none">
+  <defs>
+    <linearGradient id="cake-top" x1="120" y1="76" x2="248" y2="227" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF1C9"/>
+      <stop offset=".55" stop-color="#F1D69D"/>
+      <stop offset="1" stop-color="#D9B575"/>
+    </linearGradient>
+    <linearGradient id="cake-side" x1="100" y1="174" x2="260" y2="280" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF0C8"/>
+      <stop offset=".52" stop-color="#E9CA8B"/>
+      <stop offset="1" stop-color="#C99A5C"/>
+    </linearGradient>
+    <linearGradient id="cake-crust" x1="106" y1="244" x2="257" y2="294" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B87842"/>
+      <stop offset=".5" stop-color="#E0A35D"/>
+      <stop offset="1" stop-color="#9B5B36"/>
+    </linearGradient>
+    <linearGradient id="cake-sauce" x1="177" y1="91" x2="218" y2="159" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#D84743"/>
+      <stop offset="1" stop-color="#A92532"/>
+    </linearGradient>
+    <filter id="cake-shadow" x="30" y="52" width="300" height="284" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+  </defs>
+  <ellipse cx="187" cy="301" fill="#573B2C" opacity=".19" rx="112" ry="16" filter="url(#cake-shadow)"/>
+  <g stroke-linejoin="round">
+    <path d="M92 177 250 116l28 111-160 65-26-115Z" fill="url(#cake-side)" stroke="#AA784B" stroke-width="4"/>
+    <path d="m92 177 158-61 30 16-158 63-30-18Z" fill="#FFF3D1" stroke="#AA784B" stroke-width="4"/>
+    <path d="m118 253 160-65v39l-160 65v-39Z" fill="url(#cake-crust)" stroke="#985D37" stroke-width="4"/>
+    <path d="m92 177 30 18-4 58-26-76Z" fill="#EACB8D" opacity=".75"/>
+    <path d="m250 116 30 16-2 56-28-72Z" fill="#D9B77D" opacity=".62"/>
+    <path d="M115 188c12-4 25-8 39-14 32-13 62-26 91-35" stroke="#FFF9E6" stroke-linecap="round" stroke-width="8" opacity=".82"/>
+    <path d="m131 214 4 25m26-36 3 26m27-37 4 25m27-36 3 24m25-35 3 22" stroke="#D3AC72" stroke-linecap="round" stroke-width="3" opacity=".48"/>
+    <path d="m110 264 25 8m16-24 26 9m15-26 25 8m15-26 26 9" stroke="#F0BE7A" stroke-linecap="round" stroke-width="3" opacity=".78"/>
+  </g>
+  <path d="M158 147c8-17 17-28 29-34 11-6 22-4 29 5 6 8 6 19 1 31l-7 16-49 19c-10-9-11-23-3-37Z" fill="url(#cake-sauce)" stroke="#912C35" stroke-width="3"/>
+  <path d="M174 139c7-12 15-19 24-20 8-1 14 5 14 13 0 8-5 18-12 27l-27 11c-6-9-5-20 1-31Z" fill="#F16A59"/>
+  <path d="M191 117c-7-8-7-16-1-20 6 1 10 5 12 12 4-7 10-10 17-8 0 9-6 15-17 19" fill="#64804A" stroke="#4E6840" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
+  <circle cx="185" cy="146" r="3" fill="#FFE3A0"/>
+  <circle cx="207" cy="137" r="2.5" fill="#FFE3A0"/>
+  <circle cx="196" cy="158" r="2" fill="#FFE3A0"/>
+  <path d="M90 178c-3-7 1-13 7-14 5 0 9 3 10 8 6-7 13-9 19-4 1 7-5 12-15 17l-13 5-8-12Z" fill="#FFF4D8" stroke="#C9A06A" stroke-width="3"/>
+</svg>

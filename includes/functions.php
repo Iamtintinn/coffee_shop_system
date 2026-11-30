@@ -70,10 +70,11 @@ function productImageFile(string $name): ?string
         'mocha frappe' => 'mocha_frappe.jpg',
         'caramel frappe' => 'caramel_frappe.webp',
         'cookies & cream frappe' => 'cookies_&_cream_frappe.webp',
+        'cookies' => 'cookies.svg',
         'matcha latte' => 'matcha_latte.jpg',
         'iced tea' => 'iced_tea.jpeg',
-        'croissant' => 'croissant.jpeg',
         'blueberry muffin' => 'blueberry_muffin.jpeg',
+        'cheesecake' => 'cheesecake.svg',
     ];
 
     $root = dirname(__DIR__);

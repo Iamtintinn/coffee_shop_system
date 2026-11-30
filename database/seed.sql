@@ -8,7 +8,8 @@ INSERT INTO categories (name, description) VALUES
 ('Frappe', 'Blended iced coffee drinks'),
 ('Pastries', 'Baked goods and snacks'),
 ('Tea', 'Hot and iced tea beverages'),
-('Add-ons', 'Extra shots, syrups, and toppings');
+('Add-ons', 'Extra shots, syrups, and toppings'),
+('Milk Tea', 'Classic milk tea drinks');
 
 INSERT INTO products (name, description, price, category_id, status) VALUES
 ('Americano', 'Espresso shots topped with hot water', 80.00, 1, 'available'),
@@ -21,8 +22,11 @@ INSERT INTO products (name, description, price, category_id, status) VALUES
 ('Cookies & Cream Frappe', 'Cookies, coffee, milk blended with ice', 140.00, 2, 'available'),
 ('Matcha Latte', 'Premium matcha powder with steamed milk', 110.00, 4, 'available'),
 ('Iced Tea', 'Freshly brewed iced tea', 60.00, 4, 'available'),
-('Croissant', 'Butter croissant', 70.00, 3, 'available'),
-('Blueberry Muffin', 'Soft blueberry muffin', 60.00, 3, 'available');
+('Cookies', 'Freshly baked cookies', 70.00, 3, 'available'),
+('Blueberry Muffin', 'Soft blueberry muffin', 60.00, 3, 'available'),
+('Cheesecake', 'Creamy cheesecake with a buttery biscuit base', 90.00, 3, 'available'),
+('Okinawa Milk Tea', 'Rich Okinawa milk tea with brown sugar notes', 90.00, 6, 'available'),
+('Taro Milk Tea', 'Creamy milk tea with sweet taro flavor', 90.00, 6, 'available');
 
 INSERT INTO ingredients (name, category, stock_quantity, unit, min_stock_level) VALUES
 ('Coffee Beans', 'Coffee Beans', 5000, 'grams', 1000),
@@ -33,7 +37,7 @@ INSERT INTO ingredients (name, category, stock_quantity, unit, min_stock_level) 
 ('Chocolate Syrup', 'Syrups', 600, 'ml', 200),
 ('Matcha Powder', 'Powders', 400, 'grams', 100),
 ('Ice', 'Other', 10000, 'grams', 3000),
-('Croissant Dough', 'Bakery', 10, 'pieces', 5),
+('Cookie Dough', 'Bakery', 10, 'pieces', 5),
 ('Blueberry Muffin', 'Bakery', 8, 'pieces', 5);
 
 INSERT INTO product_ingredients (product_id, ingredient_id, quantity) VALUES
@@ -72,7 +76,7 @@ INSERT INTO order_items (order_id, product_id, product_name, quantity, price) VA
 (1, 3, 'Cappuccino', 1, 100.00),
 (1, 4, 'Caramel Macchiato', 1, 120.00),
 (2, 1, 'Americano', 1, 80.00),
-(2, 11, 'Croissant', 1, 70.00),
+(2, 11, 'Cookies', 1, 70.00),
 (3, 2, 'Latte', 1, 100.00),
 (4, 6, 'Mocha Frappe', 1, 130.00),
 (4, 8, 'Cookies & Cream Frappe', 1, 140.00),
@@ -82,7 +86,7 @@ INSERT INTO order_items (order_id, product_id, product_name, quantity, price) VA
 (7, 4, 'Caramel Macchiato', 1, 120.00),
 (7, 12, 'Blueberry Muffin', 1, 60.00),
 (8, 1, 'Americano', 1, 80.00),
-(8, 11, 'Croissant', 1, 70.00);
+(8, 11, 'Cookies', 1, 70.00);
 
 INSERT INTO transactions (order_id, amount, payment_method, created_at) VALUES
 (1, 230.00, 'cash', '2026-07-27 08:15:00'),

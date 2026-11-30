@@ -159,11 +159,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         $orderId = $pdo->lastInsertId();
 
         $addonNameMap = [
-            'addon_extra_shot'    => ['Extra Espresso Shot', 20],
+            'addon_extra_shot'    => ['Extra Espresso Shot', 25],
             'addon_vanilla'       => ['Vanilla Syrup', 15],
-            'addon_caramel'       => ['Caramel Syrup', 15],
-            'addon_whipped_cream' => ['Whipped Cream', 10],
-            'addon_soy_milk'      => ['Soy Milk', 25],
+            'addon_caramel'       => ['Caramel Sauce', 15],
+            'addon_whipped_cream' => ['Whipped Cream', 20],
+            'addon_soy_milk'      => ['Soy Milk', 20],
             'addon_almond_milk'   => ['Almond Milk', 25]
         ];
 
@@ -183,10 +183,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
             ]);
             $orderItemId = $pdo->lastInsertId();
 
-            foreach ($item['addon_ids'] as $addonId) {
+            foreach ($item['addon_ids'] as $addonSelection) {
+                if (is_array($addonSelection)) {
+                    $addonId = $addonSelection['id'] ?? '';
+                    $addonQuantity = max(0, min(99, (int) ($addonSelection['qty'] ?? 0)));
+                } else {
+                    $addonId = $addonSelection;
+                    $addonQuantity = 1;
+                }
+
+                if (!is_string($addonId) || $addonQuantity === 0) {
+                    continue;
+                }
+
                 if (isset($addonNameMap[$addonId])) {
                     $stmt = $pdo->prepare("INSERT INTO order_addons (order_item_id, addon_name, price) VALUES (?, ?, ?)");
-                    $stmt->execute([$orderItemId, $addonNameMap[$addonId][0], $addonNameMap[$addonId][1]]);
+                    for ($addonIndex = 0; $addonIndex < $addonQuantity; $addonIndex++) {
+                        $stmt->execute([$orderItemId, $addonNameMap[$addonId][0], $addonNameMap[$addonId][1]]);
+                    }
                 }
             }
         }
@@ -326,6 +340,10 @@ foreach ($products as $product) {
         'categoryName' => (string) ($product['category_name'] ?? ''),
     ];
 }
+$availableProductCount = count($posPourProducts);
+$availableProductPercent = count($products) > 0
+    ? (int) round(($availableProductCount / count($products)) * 100)
+    : 0;
 
 $stmt = $pdo->query("
     SELECT code, name, type, value, minimum_purchase
@@ -345,6 +363,9 @@ require_once __DIR__ . '/../../includes/header.php';
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
 <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
 <link href="<?= BASE_URL ?>/assets/pos-ui/pos-pour.css" rel="stylesheet">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
 
 <style>
 :root {
@@ -355,6 +376,16 @@ require_once __DIR__ . '/../../includes/header.php';
     --pos-gold: #c8a96e;
     --pos-gold-light: #e8d5a8;
     --pos-text-light: #b8a99a;
+}
+
+body.pos-page,
+body.pos-page *:not(i) {
+    font-family: 'Poppins', sans-serif !important;
+}
+
+body.pos-page .pos-pour-root,
+body.pos-page .pos-pour-root * {
+    font-family: Plus Jakarta Sans, Outfit, system-ui, sans-serif !important;
 }
 
 ::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -430,6 +461,13 @@ body.pos-page {
     height: 30px;
 }
 
+.pos-logo img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
 .pos-brand h1 {
     font-family: 'Playfair Display', serif;
     font-size: 15px;
@@ -464,7 +502,7 @@ body.pos-page {
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 700;
     color: #1a0f0a;
     flex-shrink: 0;
@@ -1419,33 +1457,9 @@ body.pos-page {
     border-color: #d4c5b5;
     background: #faf7f3;
 }
-.addon-card.has-check {
+.addon-card.has-quantity {
     border-color: #c8a96e;
     background: rgba(200,169,110,0.06);
-}
-.addon-card input {
-    position: absolute;
-    opacity: 0;
-    width: 0;
-    height: 0;
-}
-.addon-card .check-box {
-    width: 18px;
-    height: 18px;
-    border: 1.5px solid #d4c5b5;
-    border-radius: 4px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    transition: all 0.15s;
-    font-size: 11px;
-    color: transparent;
-}
-.addon-card.has-check .check-box {
-    background: #4e342e;
-    border-color: #4e342e;
-    color: #f5f0eb;
 }
 .addon-card .addon-name {
     flex: 1;
@@ -2004,7 +2018,7 @@ body.pos-page {
 
 @media (max-width: 992px) {
     .pos-wrapper { flex-direction: column; overflow-y: auto; }
-    .pos-sidebar { width: 100%; min-width: unset; flex-direction: row; flex-wrap: wrap; max-height: 300px; border-right: none; border-bottom: 1px solid rgba(255,255,255,0.05); }
+    .pos-sidebar { width: 100%; min-width: unset; flex-direction: row; flex-wrap: wrap; max-height: 300px; border-right: none; border-bottom: 1px solid rgba(120,75,35,0.12); }
     .pos-brand { padding: 12px 14px; flex: 0 0 auto; display: flex; align-items: center; gap: 10px; border-bottom: none; }
     .pos-logo { width: 36px; height: 36px; margin: 0; }
     .pos-logo svg { width: 18px; height: 18px; }
@@ -2033,6 +2047,3331 @@ body.pos-page {
     .pos-menu { width: 100%; max-height: 50vh; }
     .pos-cart { width: 100%; min-width: unset; border-left: none; border-top: 1px solid rgba(0,0,0,0.06); max-height: 40vh; }
 }
+
+.pos-sidebar {
+    background: #f7f2e8;
+    border-right-color: #e9e1d4;
+    box-shadow: none;
+    scrollbar-color: #d7cbbb transparent;
+}
+
+.pos-sidebar .pos-brand {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-items: center;
+    column-gap: 10px;
+    padding: 14px 16px;
+    text-align: left;
+    border-bottom-color: #e9e1d4;
+}
+
+.pos-sidebar .pos-logo {
+    grid-row: 1 / 3;
+    width: 34px;
+    height: 34px;
+    margin: 0;
+    border: 0;
+    border-radius: 9px;
+    background: #d96b32;
+    box-shadow: 0 2px 5px rgba(120, 75, 35, 0.16);
+}
+
+.pos-sidebar .pos-logo svg {
+    width: 18px;
+    height: 18px;
+}
+
+.pos-sidebar .pos-brand h1 {
+    align-self: end;
+    color: #3a271d;
+    font-family: 'Inter', sans-serif;
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.1px;
+}
+
+.pos-sidebar .pos-brand p {
+    align-self: start;
+    margin-top: 1px;
+    color: #91877a;
+    font-size: 12px;
+    font-weight: 400;
+    letter-spacing: 0.1px;
+    text-transform: none;
+}
+
+.pos-sidebar .pos-cashier {
+    order: 5;
+    margin: auto 0 0;
+    padding: 14px 16px;
+    gap: 10px;
+    border: 0;
+    border-top: 1px solid #e9e1d4;
+    background: transparent;
+    box-shadow: none;
+}
+
+.pos-sidebar .pos-cashier-avatar {
+    width: 32px;
+    height: 32px;
+    border: 1px solid #e8d5be;
+    background: #ead9c5;
+    color: #5a3719;
+    font-size: 12px;
+    box-shadow: none;
+}
+
+.pos-sidebar .pos-cashier-info {
+    display: flex;
+    flex-direction: column;
+}
+
+.pos-sidebar .pos-cashier-info .label {
+    order: 2;
+    display: block;
+    color: #8d877e;
+    font-size: 10px;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
+}
+
+.pos-sidebar .pos-cashier-info .name {
+    order: 1;
+    color: #3a271d;
+    font-size: 12px;
+    font-weight: 550;
+}
+
+.pos-sidebar .pos-cashier-info .time {
+    color: #8d7965;
+}
+
+.pos-search-wrap {
+    order: 2;
+    padding: 14px 12px 10px;
+}
+
+.pos-search-wrap .input-group {
+    min-height: 38px;
+    border: 1px solid #e9e1d4;
+    border-radius: 9px;
+    background: #fffdf9;
+    box-shadow: none;
+}
+
+.pos-search-wrap .input-group:focus-within {
+    border-color: #cf875c;
+    box-shadow: 0 0 0 2px rgba(217, 107, 50, 0.1);
+}
+
+.pos-search-wrap .input-group-text {
+    padding-left: 13px;
+    color: #9c9184;
+}
+
+.pos-search-wrap .form-control {
+    color: #3a271d;
+    font-size: 12px;
+}
+
+.pos-search-wrap .form-control::placeholder {
+    color: #9c9387;
+}
+
+.pos-sidebar-tabs {
+    order: 3;
+    padding: 4px 10px 0;
+}
+
+.pos-sidebar .s-tab {
+    min-height: 38px;
+    justify-content: flex-start;
+    padding: 8px 11px;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    background: transparent;
+    color: #665f56;
+    font-size: 12px;
+}
+
+.pos-sidebar .s-tab:hover,
+.pos-sidebar .s-tab.active {
+    border-color: #ebe2d5;
+    background: #fffdf9;
+    color: #342b22;
+    box-shadow: 0 1px 3px rgba(68, 48, 30, 0.045);
+}
+
+.pos-sidebar .s-tab.active::before {
+    content: '';
+    position: absolute;
+    left: -10px;
+    top: 8px;
+    bottom: 8px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: #d96b32;
+}
+
+.pos-sidebar .s-tab.active i {
+    color: #d96b32;
+}
+
+.pos-categories {
+    order: 4;
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 20px 10px 16px;
+}
+
+.pos-categories-label {
+    padding: 4px 10px 9px;
+    color: #9a9186;
+    font-size: 9px;
+    letter-spacing: 1.15px;
+}
+
+.pos-sidebar .cat-btn {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 38px;
+    padding: 5px 9px;
+    margin-bottom: 3px;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    background: transparent;
+    color: #655e55;
+    font-size: 12px;
+    font-weight: 450;
+    box-shadow: none;
+}
+
+.pos-sidebar .cat-btn > i {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+    margin: 0 !important;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: #82796e;
+    font-size: 15px;
+    text-align: center;
+}
+
+.pos-sidebar .cat-btn:hover {
+    border-color: #ebe2d5;
+    background: rgba(255, 253, 249, 0.72);
+    color: #342b22;
+    box-shadow: none;
+}
+
+.pos-sidebar .cat-btn:hover > i {
+    background: transparent;
+    color: #d96b32;
+}
+
+.pos-sidebar .cat-btn.active {
+    border-color: #ebe2d5;
+    background: #fffdf9;
+    color: #342b22;
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(68, 48, 30, 0.045);
+}
+
+.pos-sidebar .cat-btn.active > i {
+    border-color: transparent;
+    background: transparent;
+    color: #d96b32;
+}
+
+.pos-sidebar .cat-btn:focus-visible,
+.pos-sidebar .s-tab:focus-visible {
+    outline: 2px solid #b97a45;
+    outline-offset: 2px;
+}
+
+.pos-sidebar .cat-btn.active::before {
+    left: -10px;
+    top: 7px;
+    bottom: 7px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: #d96b32;
+}
+
+.pos-sidebar .cat-btn .cat-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    min-height: 20px;
+    margin-left: auto;
+    padding: 1px 6px;
+    border: 0;
+    border-radius: 7px;
+    background: #eee7dc;
+    color: #81786c;
+    font-size: 9px;
+    font-variant-numeric: tabular-nums;
+}
+
+.pos-sidebar .cat-btn.active .cat-count {
+    background: #f1e8dc;
+    color: #69452c;
+}
+
+.pos-cart {
+    background: #fffdf9;
+    border-left-color: rgba(90, 55, 25, 0.1);
+    box-shadow: -10px 0 28px rgba(54, 35, 20, 0.045);
+}
+
+.pos-cart-header {
+    min-height: 72px;
+    padding: 18px 20px;
+    border-bottom-color: #eee5da;
+    background: linear-gradient(180deg, #fffdf9, #faf5ed);
+}
+
+.pos-cart-header h3 {
+    font-size: 18px;
+    letter-spacing: -0.2px;
+}
+
+.pos-cart-header h3 i {
+    color: #9a5e2e;
+}
+
+.pos-cart-header .cart-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 30px;
+    min-height: 28px;
+    padding: 0 9px;
+    border: 1px solid rgba(154, 94, 46, 0.15);
+    background: #f2e6d5;
+    color: #6b432b;
+    font-variant-numeric: tabular-nums;
+}
+
+.pos-cart-items {
+    padding: 12px 10px;
+    scrollbar-color: #d8c6b0 transparent;
+}
+
+.pos-cart .cart-item {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 12px;
+    row-gap: 10px;
+    margin: 0 4px 10px;
+    padding: 15px 14px 13px;
+    border: 1px solid #eee5da;
+    border-radius: 14px;
+    background: #fffefa;
+    box-shadow: 0 3px 12px rgba(74, 48, 28, 0.045);
+}
+
+.pos-cart .cart-item-info {
+    grid-column: 1 / -1;
+    padding-right: 24px;
+}
+
+.pos-cart .cart-item-info .item-name {
+    margin-bottom: 4px;
+    color: #3a271d;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.pos-cart .cart-item-info .item-price {
+    color: #9a5e2e;
+    font-size: 12px;
+}
+
+.pos-cart .cart-item .item-details {
+    color: #8c7966;
+}
+
+.pos-cart .cart-item-qty {
+    grid-column: 1;
+    gap: 7px;
+    width: fit-content;
+    padding: 3px;
+    border: 1px solid #eee5da;
+    border-radius: 999px;
+    background: #faf5ed;
+}
+
+.pos-cart .cart-item-qty .qty-btn {
+    width: 25px;
+    height: 25px;
+    border-color: transparent;
+    background: #fffdf9;
+    color: #6b432b;
+}
+
+.pos-cart .cart-item-qty .qty-btn:hover {
+    border-color: #5a3719;
+    background: #5a3719;
+    color: #fff8eb;
+}
+
+.pos-cart .cart-item-qty .qty-val {
+    color: #3a271d;
+    font-size: 12px;
+}
+
+.pos-cart .cart-item-total {
+    grid-column: 2;
+    color: #3a271d;
+    font-size: 15px;
+    font-variant-numeric: tabular-nums;
+}
+
+.pos-cart .cart-item .remove-btn {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 25px;
+    height: 25px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: #a28e7a;
+    font-size: 17px;
+}
+
+.pos-cart .cart-item .remove-btn:hover {
+    border-color: #f0d7ce;
+    background: #fff2ee;
+    color: #a33d2d;
+}
+
+.pos-cart .cart-actions {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    gap: 6px;
+    padding-top: 1px;
+}
+
+.pos-cart .action-btn {
+    width: 30px;
+    height: 28px;
+    border-color: #eadfce;
+    border-radius: 8px;
+    color: #80674f;
+}
+
+.pos-cart .action-btn:hover {
+    border-color: #5a3719;
+    background: #5a3719;
+    color: #fff8eb;
+}
+
+.pos-cart .cart-empty {
+    min-height: 280px;
+    padding: 36px 22px;
+}
+
+.pos-cart .cart-empty i {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 78px;
+    height: 78px;
+    margin-bottom: 18px;
+    border: 1px solid #eadfce;
+    border-radius: 26px;
+    background: linear-gradient(145deg, #fffefa, #f3e7d7);
+    box-shadow: 0 9px 24px rgba(90, 55, 25, 0.08);
+    color: #a87345;
+    font-size: 34px;
+    opacity: 1;
+}
+
+.pos-cart .cart-empty p {
+    color: #4a3324;
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.pos-cart .cart-empty small {
+    color: #9b8977;
+    font-size: 11px;
+}
+
+.pos-cart-summary {
+    padding: 17px 20px 20px;
+    border-top-color: #eee5da;
+    background: linear-gradient(180deg, #fffdf9, #faf5ed);
+}
+
+.pos-cart-summary .summary-row {
+    margin-bottom: 8px;
+    color: #806c58;
+    font-size: 12px;
+}
+
+.pos-cart-summary .summary-row .summary-val {
+    color: #4a3324;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.pos-cart-summary .summary-row.total {
+    padding-top: 12px;
+    margin-top: 10px;
+    border-top-color: #e7d9c6;
+    color: #3a271d;
+    font-size: 15px;
+}
+
+.pos-cart-summary .summary-row.total .summary-val {
+    color: #9a5e2e;
+    font-size: 18px;
+    font-weight: 800;
+}
+
+.pos-cart .pos-checkout-btn {
+    min-height: 48px;
+    margin-top: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 13px;
+    background: linear-gradient(135deg, #5a3719, #3a271d);
+    box-shadow: 0 8px 18px rgba(58, 39, 29, 0.16);
+    font-size: 13px;
+    letter-spacing: 0.15px;
+}
+
+.pos-cart .pos-checkout-btn:hover:not(:disabled) {
+    background: linear-gradient(135deg, #6b4323, #4a3022);
+    box-shadow: 0 11px 22px rgba(58, 39, 29, 0.23);
+}
+
+.pos-cart .pos-checkout-btn:disabled {
+    box-shadow: none;
+}
+
+#customizeModal .customize-dialog {
+    width: min(760px, calc(100vw - 32px));
+    max-width: 760px;
+    max-height: 90vh;
+    margin: 1rem auto;
+}
+
+#customizeModal .customize-content {
+    max-height: 90vh;
+    border: 1px solid rgba(120, 75, 35, 0.12);
+    border-radius: 28px;
+    overflow: hidden;
+    background: #fffdf9;
+    box-shadow: 0 28px 80px rgba(42, 27, 16, 0.28);
+    font-family: 'Poppins', sans-serif;
+}
+
+#customizeModal .customize-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 21px 26px 19px;
+    border: 0;
+    border-bottom: 1px solid #eee5da;
+    background:
+        radial-gradient(circle at 92% 10%, rgba(201, 164, 119, 0.17) 0 42px, transparent 43px),
+        radial-gradient(circle at 97% 100%, rgba(201, 164, 119, 0.12) 0 72px, transparent 73px),
+        linear-gradient(115deg, #f8eddd 0%, #fffaf2 58%, #fffdf9 100%);
+}
+
+#customizeModal .customize-heading {
+    min-width: 0;
+}
+
+#customizeModal .customize-header .modal-title {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    margin: 0 0 4px;
+    color: #3a271d;
+    font-family: 'Poppins', sans-serif;
+    font-size: 21px;
+    font-weight: 700;
+    letter-spacing: -0.35px;
+}
+
+#customizeModal .customize-header .modal-title i {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border: 1px solid rgba(154, 94, 46, 0.12);
+    border-radius: 14px;
+    background: linear-gradient(145deg, #fffaf0, #ead6b9);
+    box-shadow: inset 0 1px rgba(255,255,255,.9), 0 5px 12px rgba(90,55,25,.08);
+    color: #8d592f;
+    font-size: 18px;
+}
+
+#customizeModal .customize-kicker {
+    display: block;
+    margin: 0 0 4px 51px;
+    color: #a16d3e;
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 1.65px;
+    line-height: 1.2;
+}
+
+#customizeModal .customize-subtitle {
+    margin: 0 0 0 51px;
+    color: #806c58;
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: .1px;
+}
+
+#customizeModal .customize-header .btn-close {
+    width: 38px;
+    height: 38px;
+    margin: 0;
+    padding: 0;
+    border: 1px solid #e8d8c3;
+    border-radius: 13px;
+    background-color: rgba(255, 253, 249, .85);
+    background-size: 11px;
+    opacity: 0.75;
+    flex: 0 0 auto;
+}
+
+#customizeModal .customize-header .btn-close:hover {
+    border-color: #d4bd9f;
+    background-color: #f5ecdf;
+    opacity: 1;
+}
+
+#customizeModal .customize-body {
+    max-height: calc(90vh - 142px);
+    padding: 22px 26px 14px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background:
+        radial-gradient(circle at 0 0, rgba(233, 213, 184, .18), transparent 190px),
+        #fffdf9;
+}
+
+#customizeModal .modal-product-summary {
+    align-items: center;
+    gap: 17px;
+    padding: 14px;
+    margin: 0 0 18px;
+    border: 1px solid #eee2d1;
+    border-radius: 18px;
+    background: linear-gradient(115deg, #fffaf1, #fffdf9 72%);
+    box-shadow: inset 0 1px rgba(255,255,255,.95), 0 7px 18px rgba(90,55,25,.045);
+}
+
+#customizeModal .modal-product-summary .summary-img {
+    width: 104px;
+    height: 104px;
+    border: 1px solid #eadfce;
+    border-radius: 15px;
+    background: radial-gradient(circle at 35% 25%, #fff8ed, #ead7bf);
+    box-shadow: inset 0 1px rgba(255, 255, 255, 0.8), 0 7px 16px rgba(90, 55, 25, 0.1);
+}
+
+#customizeModal .modal-product-summary .summary-info .cat-badge {
+    margin-bottom: 7px;
+    border: 1px solid rgba(154, 94, 46, 0.12);
+    border-radius: 999px;
+    background: #f7ecdd;
+    color: #8c592f;
+}
+
+#customizeModal .modal-product-summary .summary-info h3 {
+    color: #3a271d;
+    font-size: 20px;
+}
+
+#customizeModal .modal-product-summary .summary-info .base-price {
+    color: #9a5e2e;
+    font-size: 18px;
+}
+
+#customizeModal .modal-option .opt-label {
+    margin-bottom: 9px;
+    color: #806c58;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 1.15px;
+}
+
+#customizeModal .modal-options-grid .modal-option,
+#customizeModal .modal-body > .modal-option.full-width {
+    padding: 13px 14px;
+    border: 1px solid #eee5da;
+    border-radius: 15px;
+    background: rgba(255, 254, 250, .88);
+    box-shadow: 0 3px 10px rgba(90, 55, 25, .025);
+    transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease;
+}
+
+#customizeModal .modal-options-grid .modal-option:hover,
+#customizeModal .modal-body > .modal-option.full-width:hover {
+    border-color: #e2ceb3;
+    box-shadow: 0 7px 18px rgba(90, 55, 25, .055);
+    transform: translateY(-1px);
+}
+
+#customizeModal .seg-group {
+    gap: 6px;
+}
+
+#customizeModal .seg-group label {
+    min-height: 38px;
+    padding: 8px 12px;
+    border: 1px solid #e8d8c3;
+    border-radius: 11px;
+    background: #fffdfa;
+    color: #604832;
+    box-shadow: 0 1px 2px rgba(58,39,29,.035);
+    transition: border-color .16s ease, background .16s ease, color .16s ease, transform .16s ease, box-shadow .16s ease;
+}
+
+#customizeModal .seg-group label:hover {
+    border-color: #bd9466;
+    background: #fbf5eb;
+    transform: translateY(-1px);
+}
+
+#customizeModal .seg-group input:checked + label {
+    border-color: #bd9466 !important;
+    background: linear-gradient(135deg, #ead7ba, #d6b58a) !important;
+    color: #493627 !important;
+    box-shadow: 0 3px 9px rgba(90,55,25,.1);
+}
+
+#customizeModal .seg-group input:checked + label .seg-addon {
+    color: #704b2d;
+}
+
+#customizeModal .addons-grid {
+    gap: 9px;
+}
+
+#customizeModal .addon-card {
+    min-height: 48px;
+    padding: 11px 13px;
+    border-color: #eee2d1;
+    border-radius: 13px;
+    background: linear-gradient(145deg, #fffefa, #fffaf2);
+    box-shadow: 0 2px 6px rgba(90,55,25,.025);
+}
+
+#customizeModal .addon-card:hover {
+    border-color: #c9a477 !important;
+    background: linear-gradient(145deg, #fff8e9, #f8edda) !important;
+    box-shadow: 0 5px 12px rgba(90,55,25,.07);
+}
+
+#customizeModal .addon-card.has-quantity {
+    border-color: #c49a6c !important;
+    background: linear-gradient(145deg, #f8edda, #ead4b3) !important;
+    box-shadow: 0 4px 10px rgba(90,55,25,.06);
+}
+
+#customizeModal .addon-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 5px 10px;
+    align-items: center;
+    cursor: default;
+}
+
+#customizeModal .addon-card .addon-name {
+    grid-column: 1;
+    grid-row: 1;
+    color: #493627;
+}
+
+#customizeModal .addon-card .addon-price {
+    grid-column: 1;
+    grid-row: 2;
+    justify-self: start;
+    color: #9a5e2e;
+}
+
+#customizeModal .addon-quantity-control {
+    display: inline-flex;
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-items: center;
+    gap: 7px;
+    padding: 3px;
+    border: 1px solid #eadcc9;
+    border-radius: 10px;
+    background: rgba(255, 253, 249, .85);
+}
+
+#customizeModal .addon-quantity-control button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 27px;
+    height: 27px;
+    padding: 0;
+    border: 0;
+    border-radius: 7px;
+    background: #f5ead9;
+    color: #6b432b;
+    font: inherit;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    transition: background .16s ease, color .16s ease, transform .16s ease;
+}
+
+#customizeModal .addon-quantity-control button:hover:not(:disabled) {
+    background: #5a3719;
+    color: #fff8eb;
+    transform: translateY(-1px);
+}
+
+#customizeModal .addon-quantity-control button:disabled {
+    color: #b7a894;
+    cursor: not-allowed;
+}
+
+#customizeModal .addon-quantity-value {
+    min-width: 16px;
+    color: #3a271d;
+    font-size: 12px;
+    font-weight: 700;
+    text-align: center;
+}
+
+#customizeModal .qty-control {
+    border: 1px solid #eadcc9;
+    border-radius: 14px;
+    background: linear-gradient(145deg, #fffaf1, #f5ead9);
+    box-shadow: inset 0 1px rgba(255,255,255,.85);
+}
+
+#customizeModal .qty-control button {
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    color: #6b432b;
+}
+
+#customizeModal .qty-control button:hover {
+    background: #5a3719;
+    color: #fff8eb;
+}
+
+#customizeModal .qty-control .qty-value {
+    color: #3a271d;
+}
+
+#customizeModal .order-summary-card {
+    border: 1px solid #e8d8c3;
+    border-radius: 16px;
+    background:
+        radial-gradient(circle at 100% 0, rgba(201,164,119,.14), transparent 90px),
+        linear-gradient(145deg, #fbf5eb, #fffefa);
+    box-shadow: inset 0 1px rgba(255, 255, 255, 0.8), 0 5px 14px rgba(90,55,25,.04);
+}
+
+#customizeModal .os-row {
+    color: #806c58;
+}
+
+#customizeModal .os-row.os-total {
+    border-top-color: #e7d9c6;
+    color: #3a271d;
+}
+
+#customizeModal .os-row.os-total .os-val {
+    color: #9a5e2e;
+}
+
+#customizeModal .notes-area {
+    min-height: 68px;
+    border-color: #e8d8c3;
+    border-radius: 14px;
+    background: linear-gradient(145deg, #fffefa, #fffaf2);
+    color: #493627;
+}
+
+#customizeModal .notes-area:focus {
+    border-color: #b97a45;
+    box-shadow: 0 0 0 3px rgba(185, 122, 69, 0.12);
+}
+
+#customizeModal .modal-footer-bar {
+    gap: 12px;
+    padding: 15px 26px;
+    border-top-color: #eee5da;
+    background: linear-gradient(180deg, #fffdf9, #f8f0e5);
+}
+
+#customizeModal .modal-btn {
+    min-height: 44px;
+    border-radius: 12px;
+    font-size: 13px;
+}
+
+#customizeModal .modal-btn-cancel {
+    border-color: #e6d8c6;
+    background: #fffefa;
+    color: #6b513c;
+}
+
+#customizeModal .modal-btn-cancel:hover {
+    border-color: #d3b998;
+    background: #f6eddf;
+}
+
+#customizeModal .modal-btn-primary {
+    background: linear-gradient(115deg, #e5c59b, #d2a779 48%, #bd8f60);
+    box-shadow: 0 7px 16px rgba(120, 75, 35, 0.17);
+    color: #493627;
+}
+
+#customizeModal .modal-btn-primary:hover {
+    background: linear-gradient(115deg, #edd4af, #dfb98e 48%, #c99b6d);
+    box-shadow: 0 10px 20px rgba(120, 75, 35, 0.22);
+    transform: translateY(-1px);
+}
+
+@media (max-width: 992px) {
+    .pos-sidebar .pos-brand {
+        display: flex;
+        flex: 0 0 auto;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 14px;
+    }
+
+    .pos-sidebar .pos-logo {
+        width: 36px;
+        height: 36px;
+    }
+
+    .pos-sidebar .pos-logo svg {
+        width: 18px;
+        height: 18px;
+    }
+
+    .pos-sidebar .pos-brand h1 {
+        align-self: auto;
+        font-size: 13px;
+    }
+
+    .pos-sidebar .pos-brand p {
+        display: none;
+    }
+
+    .pos-sidebar .pos-cashier {
+        flex: 0 0 auto;
+        margin: 6px 8px;
+        padding: 8px 10px;
+    }
+
+    .pos-search-wrap {
+        min-width: 150px;
+        padding: 8px 10px;
+    }
+
+    .pos-sidebar-tabs {
+        padding: 0 8px;
+    }
+
+    .pos-sidebar .s-tab {
+        min-height: 32px;
+        justify-content: center;
+        padding: 6px 10px;
+        border-radius: 8px;
+        font-size: 12px;
+    }
+
+    .pos-categories {
+        padding: 4px 8px;
+    }
+
+    .pos-sidebar .cat-btn {
+        display: block;
+        min-height: 0;
+        padding: 5px 12px;
+        margin-bottom: 0;
+        border: 0;
+        border-radius: 999px;
+        font-size: 11px;
+    }
+
+    .pos-sidebar .cat-btn > i {
+        width: auto;
+        margin-right: 5px !important;
+    }
+
+    .pos-sidebar .cat-btn .cat-count {
+        display: none;
+    }
+
+    .pos-sidebar .cat-btn.active::before {
+        display: none;
+    }
+}
+
+@media (max-width: 576px) {
+    #customizeModal .customize-dialog {
+        width: calc(100vw - 20px);
+        max-width: none;
+        max-height: calc(100vh - 20px);
+        margin: 10px auto;
+    }
+
+    #customizeModal .customize-content {
+        max-height: calc(100vh - 20px);
+        border-radius: 24px;
+    }
+
+    #customizeModal .customize-header {
+        padding: 15px 16px 13px;
+    }
+
+    #customizeModal .customize-header .modal-title {
+        gap: 8px;
+        font-size: 18px;
+    }
+
+    #customizeModal .customize-header .modal-title i {
+        width: 34px;
+        height: 34px;
+        border-radius: 11px;
+        font-size: 16px;
+    }
+
+    #customizeModal .customize-kicker,
+    #customizeModal .customize-subtitle {
+        margin-left: 42px;
+    }
+
+    #customizeModal .customize-subtitle {
+        font-size: 11px;
+    }
+
+    #customizeModal .customize-body {
+        max-height: calc(100vh - 126px);
+        padding: 16px 16px 10px;
+    }
+
+    #customizeModal .modal-product-summary .summary-img {
+        width: 76px;
+        height: 76px;
+        border-radius: 14px;
+    }
+
+    #customizeModal .modal-product-summary .summary-info h3 {
+        font-size: 16px;
+    }
+
+    #customizeModal .modal-footer-bar {
+        gap: 8px;
+        padding: 12px 16px;
+    }
+
+    #customizeModal .modal-btn {
+        padding: 10px 8px;
+        font-size: 14px;
+    }
+}
+
+.pos-sidebar {
+    width: 21%;
+    min-width: 260px;
+    background: #f7f2e8;
+    border-right-color: #e5dccd;
+}
+
+.pos-sidebar .pos-brand {
+    grid-template-columns: 44px minmax(0, 1fr);
+    column-gap: 12px;
+    padding: 22px 20px;
+}
+
+.pos-sidebar .pos-logo {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+}
+
+.pos-sidebar .pos-logo svg {
+    width: 23px;
+    height: 23px;
+}
+
+.pos-sidebar .pos-brand h1 {
+    font-size: 17px;
+    letter-spacing: 0;
+}
+
+.pos-sidebar .pos-brand p {
+    margin-top: 3px;
+    font-size: 13px;
+}
+
+.pos-sidebar .pos-cashier {
+    padding: 16px 20px;
+    gap: 12px;
+}
+
+.pos-sidebar .pos-cashier-avatar {
+    width: 38px;
+    height: 38px;
+    font-size: 14px;
+}
+
+.pos-sidebar .pos-cashier-info .label {
+    font-size: 11px;
+}
+
+.pos-sidebar .pos-cashier-info .name {
+    font-size: 14px;
+}
+
+.pos-sidebar .pos-cashier-info .time {
+    font-size: 12px;
+}
+
+.pos-search-wrap {
+    padding: 18px 16px 12px;
+}
+
+.pos-search-wrap .input-group {
+    min-height: 44px;
+    border-radius: 11px;
+}
+
+.pos-search-wrap .input-group-text {
+    padding-left: 14px;
+    font-size: 15px;
+}
+
+.pos-search-wrap .form-control {
+    padding-top: 10px;
+    padding-bottom: 10px;
+    font-size: 14px;
+}
+
+.pos-sidebar-tabs {
+    padding: 10px 12px 0;
+}
+
+.pos-sidebar .s-tab {
+    min-height: 44px;
+    padding: 9px 13px;
+    border-radius: 10px;
+    font-size: 14px;
+}
+
+.pos-sidebar .s-tab i {
+    font-size: 16px;
+}
+
+.pos-categories {
+    padding: 20px 12px 18px;
+}
+
+.pos-categories-label {
+    padding: 4px 11px 12px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.15px;
+}
+
+.pos-sidebar .cat-btn {
+    gap: 10px;
+    min-height: 46px;
+    padding: 7px 10px;
+    margin-bottom: 5px;
+    border-radius: 10px;
+    font-size: 14px;
+    font-weight: 500;
+}
+
+.pos-sidebar .cat-btn > i {
+    width: 28px;
+    height: 28px;
+    flex-basis: 28px;
+    font-size: 16px;
+}
+
+.pos-sidebar .cat-btn .cat-count {
+    min-width: 26px;
+    min-height: 23px;
+    padding: 2px 7px;
+    font-size: 11px;
+}
+
+@media (max-width: 1200px) and (min-width: 993px) {
+    .pos-sidebar {
+        width: 22%;
+        min-width: 250px;
+    }
+}
+
+@media (max-width: 992px) {
+    .pos-sidebar {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        align-items: center;
+        gap: 0;
+        width: 100%;
+        min-width: 0;
+        max-height: none;
+        overflow: visible;
+        border-right: 0;
+        border-bottom: 1px solid #e5dccd;
+    }
+
+    .pos-sidebar .pos-brand {
+        grid-column: 1;
+        grid-row: 1;
+        display: grid;
+        grid-template-columns: 38px minmax(0, 1fr);
+        padding: 14px 16px;
+        border-bottom: 0;
+    }
+
+    .pos-sidebar .pos-logo {
+        width: 38px;
+        height: 38px;
+    }
+
+    .pos-sidebar .pos-logo svg {
+        width: 20px;
+        height: 20px;
+    }
+
+    .pos-sidebar .pos-brand h1 {
+        font-size: 15px;
+    }
+
+    .pos-sidebar .pos-brand p {
+        display: block;
+        font-size: 12px;
+    }
+
+    .pos-sidebar .pos-cashier {
+        grid-column: 2;
+        grid-row: 1;
+        justify-self: end;
+        margin: 0;
+        padding: 10px 16px;
+        border: 0;
+    }
+
+    .pos-sidebar .pos-cashier-avatar {
+        width: 34px;
+        height: 34px;
+        font-size: 14px;
+    }
+
+    .pos-sidebar .pos-cashier-info .name {
+        font-size: 13px;
+    }
+
+    .pos-sidebar .pos-cashier-info .label {
+        font-size: 10px;
+    }
+
+    .pos-sidebar .pos-cashier-info .time {
+        display: none;
+    }
+
+    .pos-search-wrap {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        padding: 4px 14px 10px;
+    }
+
+    .pos-sidebar-tabs {
+        grid-column: 1 / -1;
+        grid-row: 3;
+        padding: 0 14px;
+    }
+
+    .pos-sidebar .s-tab {
+        min-height: 42px;
+        font-size: 14px;
+    }
+
+    .pos-categories {
+        grid-column: 1 / -1;
+        grid-row: 4;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        max-width: 100%;
+        padding: 8px 14px 12px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: thin;
+    }
+
+    .pos-categories-label {
+        display: none;
+    }
+
+    .pos-sidebar .cat-btn {
+        display: inline-flex;
+        flex: 0 0 auto;
+        min-height: 40px;
+        width: auto;
+        padding: 6px 11px;
+        margin: 0;
+        border: 1px solid #e5dccd;
+        border-radius: 10px;
+        background: rgba(255, 253, 249, 0.62);
+        font-size: 13px;
+        white-space: nowrap;
+    }
+
+    .pos-sidebar .cat-btn > i {
+        width: 23px;
+        height: 23px;
+        flex-basis: 23px;
+        font-size: 14px;
+    }
+
+    .pos-sidebar .cat-btn .cat-count {
+        display: inline-flex;
+        min-width: 22px;
+        min-height: 20px;
+        font-size: 12px;
+    }
+
+    .pos-sidebar .cat-btn.active::before {
+        display: none;
+    }
+}
+
+@media (max-width: 576px) {
+    .pos-sidebar .pos-brand {
+        grid-template-columns: 34px minmax(0, 1fr);
+        column-gap: 8px;
+        padding: 12px;
+    }
+
+    .pos-sidebar .pos-logo {
+        width: 34px;
+        height: 34px;
+    }
+
+    .pos-sidebar .pos-brand h1 {
+        font-size: 15px;
+    }
+
+    .pos-sidebar .pos-brand p {
+        font-size: 9px;
+    }
+
+    .pos-sidebar .pos-cashier {
+        gap: 8px;
+        padding: 8px 12px;
+    }
+
+    .pos-sidebar .pos-cashier-avatar {
+        width: 31px;
+        height: 31px;
+        font-size: 14px;
+    }
+
+    .pos-sidebar .pos-cashier-info .name {
+        max-width: 130px;
+        font-size: 12px;
+    }
+
+    .pos-sidebar .pos-cashier-info .label {
+        font-size: 9px;
+    }
+
+    .pos-search-wrap {
+        padding: 2px 12px 9px;
+    }
+
+    .pos-sidebar-tabs {
+        padding: 0 12px;
+    }
+
+    .pos-categories {
+        padding-right: 12px;
+        padding-left: 12px;
+    }
+}
+
+.pos-sidebar {
+    display: flex;
+    flex: 0 0 20%;
+    flex-direction: column;
+    width: 20%;
+    min-width: 240px;
+    max-width: 280px;
+    max-height: none;
+    padding: 0;
+    overflow: hidden;
+    border-right: 1px solid #e8dfd1;
+    background: #f7f2e8;
+    color: #24211d;
+}
+
+.pos-sidebar .pos-brand {
+    display: grid;
+    flex: 0 0 auto;
+    grid-template-columns: 32px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-items: center;
+    column-gap: 10px;
+    min-height: 46px;
+    padding: 6px 16px;
+    border-bottom: 1px solid #e9e1d4;
+    text-align: left;
+}
+
+.pos-sidebar .pos-logo {
+    grid-row: 1 / 3;
+    width: 32px;
+    height: 32px;
+    margin: 0;
+    border: 0;
+    border-radius: 8px;
+    background: #e76d2e;
+    box-shadow: 0 2px 5px rgba(109, 57, 25, 0.17);
+}
+
+.pos-sidebar .pos-logo svg {
+    width: 17px;
+    height: 17px;
+}
+
+.pos-sidebar .pos-brand h1 {
+    align-self: end;
+    margin: 0;
+    color: #24211d;
+    font-family: 'Inter', sans-serif;
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.15px;
+    line-height: 1.2;
+}
+
+.pos-sidebar .pos-brand p {
+    align-self: start;
+    margin: 2px 0 0;
+    color: #827a70;
+    font-size: 12px;
+    font-weight: 400;
+    letter-spacing: 0;
+    line-height: 1.2;
+    text-transform: none;
+}
+
+.pos-sidebar-content {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    padding: 11px 8px 0;
+    overflow: hidden;
+}
+
+.pos-sidebar-tabs {
+    order: 0;
+    display: flex;
+    flex: 0 0 auto;
+    padding: 0 0 8px;
+}
+
+.pos-sidebar .s-tab {
+    position: relative;
+    justify-content: flex-start;
+    width: 100%;
+    min-height: 37px;
+    padding: 7px 10px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: #5e5a54;
+    font-family: 'Inter', sans-serif;
+    font-size: 14px;
+    font-weight: 450;
+    text-align: left;
+}
+
+.pos-sidebar .s-tab:hover {
+    border-color: #e9e1d4;
+    background: rgba(255, 253, 249, 0.65);
+    color: #29251f;
+}
+
+.pos-sidebar .s-tab.active {
+    border-color: #ebe2d5;
+    background: #fffdf9;
+    color: #24211d;
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(68, 48, 30, 0.045);
+}
+
+.pos-sidebar .s-tab.active::before {
+    content: '';
+    position: absolute;
+    top: 8px;
+    bottom: 8px;
+    left: -9px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: #e76d2e;
+}
+
+.pos-sidebar .s-tab i {
+    color: #827a70;
+    font-size: 16px;
+}
+
+.pos-sidebar .s-tab.active i {
+    color: #d95f25;
+}
+
+.pos-search-wrap {
+    order: 1;
+    flex: 0 0 auto;
+    padding: 4px 0 10px;
+}
+
+.pos-search-wrap .input-group {
+    min-height: 36px;
+    border: 1px solid #e7ded0;
+    border-radius: 8px;
+    background: #fffdf9;
+    box-shadow: none;
+}
+
+.pos-search-wrap .input-group:focus-within {
+    border-color: #c98b62;
+    box-shadow: 0 0 0 2px rgba(217, 107, 50, 0.1);
+}
+
+.pos-search-wrap .input-group-text {
+    padding-left: 12px;
+    color: #8c8479;
+    font-size: 14px;
+}
+
+.pos-search-wrap .form-control {
+    min-width: 0;
+    padding: 6px 9px 6px 7px;
+    color: #342d25;
+    font-family: 'Inter', sans-serif;
+    font-size: 13px;
+    box-shadow: none;
+}
+
+.pos-search-wrap .form-control::placeholder {
+    color: #999187;
+    opacity: 1;
+}
+
+.pos-categories {
+    order: 2;
+    display: block;
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 9px 0 12px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #d7cbbb transparent;
+}
+
+.pos-categories-label {
+    padding: 5px 10px 8px;
+    color: #8d867d;
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 1px;
+    line-height: 1.4;
+}
+
+.pos-sidebar .cat-btn {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 37px;
+    gap: 8px;
+    padding: 5px 9px;
+    margin: 0 0 2px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: #5e5a54;
+    font-family: 'Inter', sans-serif;
+    font-size: 15px;
+    font-weight: 450;
+    line-height: 1.25;
+    text-align: left;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.pos-sidebar .cat-btn > i {
+    display: inline-flex;
+    flex: 0 0 24px;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    margin: 0 !important;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: #817a70;
+    font-size: 16px;
+    text-align: center;
+}
+
+.pos-sidebar .cat-btn:hover {
+    border-color: #e9e1d4;
+    background: rgba(255, 253, 249, 0.68);
+    color: #29251f;
+}
+
+.pos-sidebar .cat-btn:hover > i {
+    color: #d95f25;
+}
+
+.pos-sidebar .cat-btn.active {
+    border-color: #ebe2d5;
+    background: #fffdf9;
+    color: #24211d;
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(68, 48, 30, 0.045);
+}
+
+.pos-sidebar .cat-btn.active::before {
+    content: '';
+    position: absolute;
+    top: 7px;
+    bottom: 7px;
+    left: -9px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: #e76d2e;
+}
+
+.pos-sidebar .cat-btn.active > i {
+    color: #d95f25;
+}
+
+.pos-sidebar .cat-btn .cat-count {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    min-height: 20px;
+    margin-left: auto;
+    padding: 1px 6px;
+    border: 0;
+    border-radius: 7px;
+    background: #eee8de;
+    color: #776f65;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+}
+
+.pos-sidebar .cat-btn.active .cat-count {
+    background: #f3e8da;
+    color: #6a4b34;
+}
+
+.pos-sidebar .cat-btn:focus-visible,
+.pos-sidebar .s-tab:focus-visible,
+.pos-search-wrap .form-control:focus-visible {
+    outline: 2px solid #cf7543;
+    outline-offset: 2px;
+}
+
+.pos-sidebar-footer {
+    flex: 0 0 auto;
+    padding: 10px 8px 0;
+    border-top: 1px solid #e9e1d4;
+}
+
+.pos-sidebar-status {
+    margin: 0;
+    padding: 12px 12px 10px;
+    border: 1px solid #e9e1d4;
+    border-radius: 12px;
+    background: #fffdf9;
+}
+
+.pos-sidebar-status-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: #39342e;
+    font-size: 14px;
+}
+
+.pos-sidebar-status-heading strong {
+    color: #81786c;
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+}
+
+.pos-sidebar-status-track {
+    height: 5px;
+    margin-top: 9px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: #eee7dc;
+}
+
+.pos-sidebar-status-track span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: #e9793b;
+}
+
+.pos-sidebar-status p {
+    margin: 7px 0 0;
+    color: #92897d;
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+.pos-sidebar .pos-cashier {
+    order: 0;
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 10px;
+    min-height: 58px;
+    margin: 0 -8px;
+    padding: 10px 8px 8px;
+    border: 0;
+    border-top: 0;
+    background: #f7f2e8;
+}
+
+.pos-sidebar .pos-cashier-avatar {
+    display: flex;
+    flex: 0 0 34px;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border: 1px solid #e2c8a9;
+    border-radius: 50%;
+    background: #ead9c5;
+    color: #4a3728;
+    font-size: 12px;
+    font-weight: 650;
+    box-shadow: none;
+}
+
+.pos-sidebar .pos-cashier-info {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.pos-sidebar .pos-cashier-info .name {
+    order: 0;
+    overflow: hidden;
+    color: #342d25;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pos-sidebar .pos-cashier-info .label {
+    order: 1;
+    display: block;
+    color: #8b8379;
+    font-size: 11px;
+    font-weight: 400;
+    letter-spacing: 0;
+    line-height: 1.4;
+    text-transform: none;
+}
+
+@media (max-width: 1200px) and (min-width: 993px) {
+    .pos-sidebar {
+        flex-basis: 20%;
+        width: 20%;
+        min-width: 220px;
+    }
+}
+
+@media (max-width: 992px) {
+    .pos-sidebar {
+        display: grid;
+        flex: 0 0 auto;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        align-items: center;
+        width: 100%;
+        min-width: 0;
+        max-height: none;
+        overflow: visible;
+        border-right: 0;
+        border-bottom: 1px solid #e8dfd1;
+    }
+
+    .pos-sidebar .pos-brand {
+        grid-column: 1;
+        grid-row: 1;
+        grid-template-columns: 38px minmax(0, 1fr);
+        padding: 12px 16px;
+        border-bottom: 0;
+    }
+
+    .pos-sidebar .pos-logo {
+        width: 38px;
+        height: 38px;
+    }
+
+    .pos-sidebar .pos-logo svg {
+        width: 20px;
+        height: 20px;
+    }
+
+    .pos-sidebar .pos-brand h1 {
+        font-size: 16px;
+    }
+
+    .pos-sidebar .pos-brand p {
+        font-size: 11px;
+    }
+
+    .pos-sidebar-content {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        padding: 0 12px 10px;
+        overflow: visible;
+    }
+
+    .pos-sidebar-tabs {
+        grid-row: 1;
+        padding: 0 0 7px;
+    }
+
+    .pos-sidebar .s-tab {
+        min-height: 40px;
+    }
+
+    .pos-search-wrap {
+        grid-row: 2;
+        padding: 0 0 8px;
+    }
+
+    .pos-categories {
+        grid-row: 3;
+        display: flex;
+        flex: 0 0 auto;
+        align-items: center;
+        gap: 7px;
+        min-height: 44px;
+        max-width: 100%;
+        padding: 0 0 4px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: thin;
+    }
+
+    .pos-categories-label {
+        display: none;
+    }
+
+    .pos-sidebar .cat-btn {
+        display: inline-flex;
+        flex: 0 0 auto;
+        width: auto;
+        min-height: 36px;
+        gap: 6px;
+        padding: 5px 9px;
+        margin: 0;
+        border: 1px solid #e5dccd;
+        border-radius: 9px;
+        background: rgba(255, 253, 249, 0.65);
+        font-size: 13px;
+        white-space: nowrap;
+    }
+
+    .pos-sidebar .cat-btn > i {
+        width: 20px;
+        height: 20px;
+        flex-basis: 20px;
+        font-size: 14px;
+    }
+
+    .pos-sidebar .cat-btn .cat-count {
+        min-width: 20px;
+        min-height: 19px;
+        font-size: 11px;
+    }
+
+    .pos-sidebar .cat-btn.active::before {
+        display: none;
+    }
+
+    .pos-sidebar-status {
+        display: none;
+    }
+
+    .pos-sidebar-footer {
+        grid-column: 1 / -1;
+        grid-row: 3;
+        padding: 0 12px;
+        border-top: 0;
+    }
+
+    .pos-sidebar .pos-cashier {
+        width: 100%;
+        min-height: 0;
+        margin: 0;
+        padding: 9px 4px;
+        border: 0;
+        background: transparent;
+    }
+
+    .pos-sidebar .pos-cashier-avatar {
+        width: 32px;
+        height: 32px;
+        flex-basis: 32px;
+    }
+}
+
+@media (max-width: 576px) {
+    .pos-sidebar {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .pos-sidebar .pos-brand {
+        grid-column: 1;
+        grid-row: 1;
+        padding: 10px 14px;
+    }
+
+    .pos-sidebar-footer {
+        grid-row: 3;
+        padding: 0 10px;
+    }
+
+    .pos-sidebar .pos-cashier-info .name {
+        max-width: 180px;
+        font-size: 13px;
+    }
+
+    .pos-sidebar-content {
+        grid-row: 2;
+        padding: 8px 10px 9px;
+    }
+
+    .pos-sidebar-tabs {
+        padding-bottom: 7px;
+    }
+}
+
+@media (min-width: 993px) {
+    .pos-sidebar {
+        flex: 0 0 clamp(280px, 25vw, 360px);
+        box-sizing: border-box;
+        width: clamp(280px, 25vw, 360px);
+        min-width: 280px;
+        max-width: 360px;
+    }
+
+    .pos-sidebar .pos-brand {
+        grid-template-columns: 44px minmax(0, 1fr);
+        column-gap: 13px;
+        min-height: 120px;
+        padding: 38px 20px 24px;
+        border-bottom: 0;
+    }
+
+    .pos-sidebar .pos-logo {
+        width: 44px;
+        height: 44px;
+        border-radius: 11px;
+    }
+
+    .pos-sidebar .pos-logo svg {
+        width: 23px;
+        height: 23px;
+    }
+
+    .pos-sidebar .pos-brand h1 {
+        padding-top: 8px;
+        font-size: 24px;
+        transform: translateX(12px);
+    }
+
+    .pos-sidebar .pos-brand p {
+        margin-top: 4px;
+        font-size: 14px;
+        transform: translateX(12px);
+    }
+
+    .pos-sidebar-content {
+        position: relative;
+        padding: 22px 14px 0;
+    }
+
+    .pos-sidebar-content::before {
+        position: absolute;
+        top: 0;
+        right: 20px;
+        left: 20px;
+        height: 1px;
+        background: linear-gradient(90deg, transparent, #d9cdbb 12%, #d9cdbb 88%, transparent);
+        content: '';
+    }
+
+    .pos-sidebar-tabs {
+        padding-bottom: 12px;
+    }
+
+    .pos-sidebar .s-tab {
+        min-height: 48px;
+        padding: 9px 13px;
+        font-size: 17px;
+    }
+
+    .pos-sidebar .s-tab i {
+        font-size: 19px;
+    }
+
+    .pos-search-wrap {
+        padding: 5px 0 14px;
+    }
+
+    .pos-search-wrap .input-group {
+        min-height: 48px;
+        border-radius: 10px;
+    }
+
+    .pos-search-wrap .input-group-text {
+        padding-left: 14px;
+        font-size: 17px;
+    }
+
+    .pos-search-wrap .form-control {
+        padding: 8px 11px 8px 8px;
+        font-size: 16px;
+    }
+
+    .pos-categories {
+        padding: 12px 0 16px;
+    }
+
+    .pos-categories-label {
+        padding: 7px 12px 10px;
+        font-size: 13px;
+    }
+
+    .pos-sidebar .cat-btn {
+        min-height: 48px;
+        gap: 10px;
+        padding: 8px 11px;
+        margin-bottom: 4px;
+        border-radius: 10px;
+        font-size: 17px;
+    }
+
+    .pos-sidebar .cat-btn > i {
+        flex-basis: 27px;
+        width: 27px;
+        height: 27px;
+        font-size: 19px;
+    }
+
+    .pos-sidebar .cat-btn .cat-count {
+        min-width: 26px;
+        min-height: 24px;
+        padding: 2px 7px;
+        border-radius: 8px;
+        font-size: 14px;
+    }
+
+    .pos-sidebar-footer {
+        padding: 14px 12px 0;
+    }
+
+    .pos-sidebar-status {
+        padding: 15px 14px 12px;
+    }
+
+    .pos-sidebar-status-heading {
+        font-size: 16px;
+    }
+
+    .pos-sidebar-status-heading strong {
+        font-size: 14px;
+    }
+
+    .pos-sidebar-status p {
+        font-size: 14px;
+    }
+
+    .pos-sidebar .pos-cashier {
+        min-height: 72px;
+        gap: 12px;
+        margin: 0;
+        padding: 12px 4px;
+    }
+
+    .pos-sidebar .pos-cashier-avatar {
+        flex-basis: 42px;
+        width: 42px;
+        height: 42px;
+        font-size: 15px;
+    }
+
+    .pos-sidebar .pos-cashier-info .name {
+        font-size: 16px;
+    }
+
+    .pos-sidebar .pos-cashier-info .label {
+        font-size: 13px;
+    }
+
+    .pos-menu {
+        flex: 1 1 0;
+        width: auto;
+        min-width: 0;
+        box-sizing: border-box;
+    }
+
+    .pos-cart {
+        flex: 0 0 30%;
+        width: 30%;
+        box-sizing: border-box;
+    }
+}
+
+@media (min-width: 993px) {
+    .pos-sidebar .pos-brand {
+        min-height: 132px;
+        padding: 42px 22px 28px;
+    }
+
+    .pos-sidebar .pos-brand h1 {
+        font-size: 27px;
+    }
+
+    .pos-sidebar .pos-brand p {
+        font-size: 15px;
+    }
+
+    .pos-sidebar-content {
+        padding: 26px 16px 0;
+    }
+
+    .pos-sidebar-tabs {
+        padding-bottom: 15px;
+    }
+
+    .pos-sidebar .s-tab {
+        min-height: 54px;
+        padding: 11px 15px;
+        font-size: 19px;
+    }
+
+    .pos-search-wrap {
+        padding-bottom: 18px;
+    }
+
+    .pos-search-wrap .input-group {
+        min-height: 54px;
+    }
+
+    .pos-search-wrap .form-control {
+        font-size: 18px;
+    }
+
+    .pos-categories {
+        padding-top: 15px;
+    }
+
+    .pos-categories-label {
+        padding: 8px 13px 12px;
+        font-size: 14px;
+    }
+
+    .pos-sidebar .cat-btn {
+        min-height: 54px;
+        gap: 12px;
+        padding: 10px 13px;
+        margin-bottom: 6px;
+        font-size: 19px;
+    }
+
+    .pos-sidebar .cat-btn > i {
+        flex-basis: 30px;
+        width: 30px;
+        height: 30px;
+        font-size: 21px;
+    }
+
+    .pos-sidebar .cat-btn .cat-count {
+        min-width: 28px;
+        min-height: 27px;
+        font-size: 15px;
+    }
+
+    .pos-sidebar-footer {
+        padding: 17px 14px 0;
+    }
+
+    .pos-sidebar-status {
+        padding: 17px 16px 14px;
+    }
+
+    .pos-sidebar-status-heading {
+        font-size: 18px;
+    }
+
+    .pos-sidebar-status-heading strong,
+    .pos-sidebar-status p {
+        font-size: 15px;
+    }
+
+    .pos-sidebar .pos-cashier {
+        min-height: 78px;
+        gap: 14px;
+        padding: 14px 5px;
+    }
+
+    .pos-sidebar .pos-cashier-info .name {
+        font-size: 18px;
+    }
+
+    .pos-sidebar .pos-cashier-info .label {
+        font-size: 15px;
+    }
+}
+
+@media (max-width: 992px) {
+    .pos-sidebar .pos-brand {
+        padding: 16px 18px;
+    }
+
+    .pos-sidebar .pos-brand h1 {
+        font-size: 20px;
+    }
+
+    .pos-sidebar-content {
+        padding: 4px 14px 14px;
+    }
+
+    .pos-sidebar .s-tab {
+        min-height: 48px;
+        font-size: 17px;
+    }
+
+    .pos-search-wrap {
+        padding-bottom: 12px;
+    }
+
+    .pos-search-wrap .input-group {
+        min-height: 48px;
+    }
+
+    .pos-search-wrap .form-control {
+        font-size: 17px;
+    }
+
+    .pos-sidebar .cat-btn {
+        min-height: 44px;
+        gap: 8px;
+        padding: 8px 12px;
+        font-size: 16px;
+    }
+
+    .pos-sidebar .cat-btn .cat-count {
+        min-width: 24px;
+        min-height: 23px;
+        font-size: 13px;
+    }
+
+    .pos-sidebar .pos-cashier {
+        padding: 12px 4px;
+    }
+
+    .pos-sidebar .pos-cashier-info .name {
+        font-size: 17px;
+    }
+
+    .pos-sidebar .pos-cashier-info .label {
+        font-size: 14px;
+    }
+}
+
+.pos-menu-header h2 {
+    font-size: 22px;
+}
+
+.pos-menu-header .count,
+.pos-clock {
+    font-size: 15px;
+}
+
+.pos-menu-header,
+.pos-cart-header,
+.pos-cart-summary {
+    padding-top: 22px;
+    padding-bottom: 20px;
+}
+
+.product-card .card-body h6 {
+    font-size: 16px;
+}
+
+.product-category {
+    font-size: 13px;
+}
+
+.product-card .card-body .price {
+    font-size: 19px;
+}
+
+.product-card .badge-avail,
+.oos-overlay span {
+    font-size: 11px;
+}
+
+.pos-cart-header h3 {
+    font-size: 25px;
+}
+
+.pos-cart-header .cart-count {
+    min-width: 38px;
+    min-height: 36px;
+    font-size: 17px;
+}
+
+.pos-cart .cart-empty {
+    gap: 5px;
+    padding: 46px 24px;
+}
+
+.pos-cart .cart-empty i {
+    width: 92px;
+    height: 92px;
+    margin-bottom: 20px;
+    font-size: 42px;
+}
+
+.pos-cart .cart-empty p {
+    margin-bottom: 6px;
+    font-size: 23px;
+    line-height: 1.35;
+}
+
+.pos-cart .cart-empty small {
+    font-size: 17px;
+    line-height: 1.5;
+}
+
+.cart-item-info .item-name,
+.cart-item-qty .qty-val,
+.cart-item-total {
+    font-size: 16px;
+}
+
+.cart-item-info .item-price,
+.cart-item .item-details,
+.cart-empty small {
+    font-size: 14px;
+}
+
+.cart-item-qty .qty-btn,
+.action-btn {
+    font-size: 15px;
+}
+
+.cart-empty p {
+    font-size: 17px;
+}
+
+.summary-row {
+    font-size: 16px;
+}
+
+.summary-row.total {
+    font-size: 19px;
+}
+
+.pos-checkout-btn {
+    font-size: 17px;
+}
+
+.seg-group label,
+.addon-card .addon-name,
+.notes-area {
+    font-size: 15px;
+}
+
+.seg-addon,
+.addon-card .addon-price,
+.modal-product-summary .summary-info .cat-badge,
+.modal-option .opt-label {
+    font-size: 13px;
+}
+
+.modal-product-summary .summary-info h3 {
+    font-size: 21px;
+}
+
+.modal-product-summary .summary-info .base-price {
+    font-size: 23px;
+}
+
+.qty-control button {
+    font-size: 21px;
+}
+
+.qty-control .qty-value {
+    font-size: 20px;
+}
+
+.os-row {
+    font-size: 15px;
+}
+
+.os-row.os-total {
+    font-size: 19px;
+}
+
+.os-row.os-total .os-val {
+    font-size: 21px;
+}
+
+.modal-btn {
+    font-size: 16px;
+}
+
+.review-card-name {
+    font-size: 18px;
+}
+
+.review-card-grid {
+    font-size: 14px;
+}
+
+.review-card-footer {
+    font-size: 15px;
+}
+
+.review-card-footer .rc-subtotal {
+    font-size: 17px;
+}
+
+.pos-pour-actions-name {
+    font-size: 18px;
+}
+
+.pos-pour-actions-price {
+    font-size: 16px;
+}
+
+.pos-pour-root .pos-pour-add-btn {
+    font-size: 17px;
+}
+
+#pos-pour-root [class~="text-[19px]"] {
+    font-size: 22px !important;
+}
+
+#pos-pour-root [class~="text-[11.5px]"] {
+    font-size: 14px !important;
+}
+
+#pos-pour-root [class~="text-[13px]"] {
+    font-size: 15px !important;
+}
+
+#pos-pour-root [class~="text-base"] {
+    font-size: 18px !important;
+}
+
+#pos-pour-root [class~="text-sm"] {
+    font-size: 16px !important;
+}
+
+@media (max-width: 576px) {
+    .pos-menu-header {
+        padding: 18px 16px;
+    }
+
+    .pos-menu-header h2 {
+        font-size: 20px;
+    }
+
+    .pos-menu-header .count,
+    .pos-clock {
+        font-size: 13px;
+    }
+
+    .cart-item {
+        gap: 8px;
+        padding-right: 12px;
+        padding-left: 12px;
+    }
+
+    .pos-cart-summary {
+        padding: 16px;
+    }
+
+    .modal-footer-bar {
+        gap: 12px;
+        padding: 16px;
+    }
+}
+
+@media (min-width: 993px) {
+    .pos-menu > #pos-pour-root {
+        margin-block: auto;
+    }
+}
+
+.pos-menu-header {
+    min-height: 88px;
+    padding: 20px 28px;
+    border-bottom: 1px solid #e8dfd3;
+    background: linear-gradient(180deg, #fffdfa 0%, #f8f3ec 100%);
+    box-shadow: 0 3px 12px rgba(67, 45, 28, 0.035);
+}
+
+.pos-menu-header h2 {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: #38281d;
+    font-family: 'Poppins', sans-serif !important;
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -0.5px;
+}
+
+.pos-menu-header h2 i {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    margin: 0 !important;
+    border: 1px solid #eadbc7;
+    border-radius: 12px;
+    background: #f3e7d6;
+    color: #895b36;
+    font-size: 19px;
+}
+
+.pos-header-right {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 9px;
+}
+
+.pos-menu-header .count,
+.pos-clock {
+    padding: 7px 13px;
+    border: 1px solid #e9dfd2;
+    border-radius: 999px;
+    background: rgba(255, 253, 249, 0.9);
+    color: #705b48;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.4;
+}
+
+@media (max-width: 576px) {
+    .pos-menu-header {
+        min-height: 72px;
+        gap: 12px;
+        padding: 16px;
+    }
+
+    .pos-menu-header h2 {
+        gap: 7px;
+        font-size: 20px;
+    }
+
+    .pos-menu-header h2 i {
+        width: 32px;
+        height: 32px;
+        border-radius: 10px;
+        font-size: 16px;
+    }
+
+    .pos-header-right {
+        gap: 6px;
+    }
+
+    .pos-menu-header .count,
+    .pos-clock {
+        padding: 5px 9px;
+        font-size: 11px;
+    }
+}
+
+#pos-pour-root .pos-pour-pastry-scene {
+    isolation: isolate;
+}
+
+#pos-pour-root .pos-pour-pastry-scene > svg.absolute {
+    visibility: hidden;
+}
+
+#pos-pour-root .pos-pastry-illustration {
+    position: absolute;
+    z-index: 1;
+    inset: 5%;
+    width: 90%;
+    height: 90%;
+    overflow: visible;
+    animation: pos-muffin-enter 0.55s cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+
+#pos-pour-root .pos-pastry-illustration.pos-pastry-exiting {
+    z-index: 2;
+    pointer-events: none;
+    animation: pos-muffin-fall 0.62s cubic-bezier(0.45, 0, 0.9, 0.45) both;
+}
+
+#pos-pour-root .pos-pastry-exiting .pos-muffin-berry-drop,
+#pos-pour-root .pos-pastry-exiting .pos-cookie-crumb-drop {
+    animation: none;
+    opacity: 0;
+}
+
+#pos-pour-root .pos-muffin-cupcake {
+    transform-box: fill-box;
+    transform-origin: center bottom;
+    animation: pos-muffin-bob 3.8s ease-in-out infinite;
+}
+
+#pos-pour-root .pos-cookie-body {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: pos-cookie-sway 4s ease-in-out infinite;
+}
+
+#pos-pour-root .pos-cheesecake-body {
+    transform-box: fill-box;
+    transform-origin: center bottom;
+    animation: pos-cheesecake-bob 4.2s ease-in-out infinite;
+}
+
+#pos-pour-root .pos-cheesecake-glaze {
+    animation: pos-cookie-chip-shine 3.2s ease-in-out infinite;
+}
+
+#pos-pour-root .pos-taro-drink [data-k="liquid"] {
+    filter: url(#pos-taro-liquid-tint);
+}
+
+#pos-pour-root .pos-okinawa-drink [data-k="liquid"] {
+    filter: url(#pos-okinawa-liquid-tint);
+}
+
+#pos-pour-root .pos-iced-tea-drink [data-k="liquid"] {
+    filter: url(#pos-iced-tea-liquid-tint);
+}
+
+#pos-pour-root .pos-ice-illustration {
+    position: absolute;
+    z-index: 3;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+}
+
+#pos-pour-root .pos-ice-cube {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: pos-ice-cube-drop 0.68s cubic-bezier(0.18, 0.72, 0.28, 1) both;
+}
+
+#pos-pour-root .pos-ice-cube-delay-1 {
+    animation-delay: 0.22s;
+}
+
+#pos-pour-root .pos-ice-cube-delay-2 {
+    animation-delay: 0.44s;
+}
+
+#pos-pour-root .pos-cookie-chip-shine {
+    animation: pos-cookie-chip-shine 3.2s ease-in-out infinite;
+}
+
+#pos-pour-root .pos-muffin-berry-drop {
+    opacity: 0;
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: pos-berry-drop 2.8s ease-in infinite;
+}
+
+#pos-pour-root .pos-muffin-berry-drop-delay-1 {
+    animation-delay: 0.9s;
+}
+
+#pos-pour-root .pos-muffin-berry-drop-delay-2 {
+    animation-delay: 1.8s;
+}
+
+#pos-pour-root .pos-cookie-crumb-drop {
+    opacity: 0;
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: pos-berry-drop 3.2s ease-in infinite;
+}
+
+#pos-pour-root .pos-cookie-crumb-delay-1 {
+    animation-delay: 1.1s;
+}
+
+#pos-pour-root .pos-cookie-crumb-delay-2 {
+    animation-delay: 2.2s;
+}
+
+@keyframes pos-muffin-bob {
+    0%, 100% { transform: translateY(0) rotate(-0.4deg); }
+    50% { transform: translateY(-7px) rotate(0.5deg); }
+}
+
+@keyframes pos-cookie-sway {
+    0%, 100% { transform: translateY(0) rotate(-1deg) scale(1); }
+    50% { transform: translateY(-7px) rotate(1deg) scale(1.015); }
+}
+
+@keyframes pos-cookie-chip-shine {
+    0%, 100% { opacity: 0.28; }
+    50% { opacity: 0.72; }
+}
+
+@keyframes pos-cheesecake-bob {
+    0%, 100% { transform: translateY(0) rotate(-0.4deg); }
+    50% { transform: translateY(-7px) rotate(0.6deg); }
+}
+
+@keyframes pos-ice-cube-drop {
+    0% { opacity: 0; transform: translateY(-145px) rotate(-28deg) scale(0.72); }
+    12% { opacity: 1; }
+    78% { opacity: 1; transform: translateY(5px) rotate(5deg) scale(1.02); }
+    100% { opacity: 1; transform: translateY(0) rotate(0) scale(1); }
+}
+
+@keyframes pos-muffin-enter {
+    from { opacity: 0; transform: translateY(36px) scale(0.82); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes pos-muffin-fall {
+    0% { opacity: 1; transform: translateY(0) rotate(0) scale(1); }
+    30% { opacity: 1; transform: translateY(-18px) rotate(-4deg) scale(0.98); }
+    100% { opacity: 0; transform: translateY(460px) rotate(24deg) scale(0.82); }
+}
+
+@keyframes pos-berry-drop {
+    0% { opacity: 0; transform: translateY(-12px) scale(0.55); }
+    12% { opacity: 1; }
+    70% { opacity: 1; transform: translateY(98px) scale(1); }
+    82%, 100% { opacity: 0; transform: translateY(112px) scale(0.7); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #pos-pour-root .pos-pastry-illustration,
+    #pos-pour-root .pos-muffin-cupcake,
+    #pos-pour-root .pos-cookie-body,
+    #pos-pour-root .pos-cheesecake-body,
+    #pos-pour-root .pos-cookie-chip-shine,
+    #pos-pour-root .pos-muffin-berry-drop,
+    #pos-pour-root .pos-cookie-crumb-drop,
+    #pos-pour-root .pos-ice-cube {
+        animation: none;
+    }
+
+    #pos-pour-root .pos-ice-cube {
+        opacity: 1;
+    }
+}
+
+body.pos-page {
+    width: 100%;
+    min-width: 0;
+    min-height: 100vh;
+    overflow: hidden;
+}
+
+.pos-sidebar .pos-logo {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
+
+.pos-wrapper {
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    height: 100vh;
+    overflow: hidden;
+}
+
+.pos-sidebar {
+    flex: 0 0 clamp(220px, 23vw, 340px);
+    width: auto;
+    min-width: 0;
+    max-width: 360px;
+    overflow-x: hidden;
+}
+
+.pos-menu {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+}
+
+.pos-cart {
+    flex: 0 0 clamp(370px, 38vw, 520px);
+    width: auto;
+    min-width: 0;
+    max-width: 520px;
+    min-height: 0;
+}
+
+.pos-cart-items {
+    min-height: 0;
+}
+
+.pos-cart .cart-item-info,
+.pos-cart .cart-item-info .item-name,
+.pos-cart .cart-item .item-details {
+    min-width: 0;
+}
+
+.pos-menu-header {
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.pos-menu-header h2,
+.pos-header-right {
+    min-width: 0;
+}
+
+.pos-page .modal-dialog {
+    width: calc(100% - 2rem);
+    max-width: min(var(--bs-modal-width, 500px), calc(100vw - 2rem));
+    margin: 1rem auto;
+}
+
+.pos-page .modal-content {
+    max-height: calc(100vh - 2rem);
+}
+
+.pos-page .modal-body {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.review-card-footer {
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+@supports (height: 100dvh) {
+    body.pos-page {
+        min-height: 100dvh;
+    }
+
+    .pos-wrapper {
+        height: 100dvh;
+    }
+
+    .pos-page .modal-content {
+        max-height: calc(100dvh - 2rem);
+    }
+}
+
+@media (max-width: 1200px) and (min-width: 993px) {
+    .pos-sidebar {
+        flex-basis: clamp(220px, 23vw, 280px);
+    }
+
+    .pos-cart {
+        flex-basis: clamp(340px, 38vw, 420px);
+    }
+}
+
+@media (max-width: 992px) {
+    body.pos-page {
+        height: auto;
+        min-height: 100vh;
+        overflow-x: hidden;
+        overflow-y: auto;
+    }
+
+    .pos-wrapper {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        height: auto;
+        min-height: 100vh;
+        overflow: visible;
+    }
+
+    .pos-sidebar {
+        flex: 0 0 auto;
+        width: 100%;
+        max-width: none;
+        overflow: visible;
+    }
+
+    .pos-sidebar-content {
+        width: 100%;
+        min-width: 0;
+    }
+
+    .pos-sidebar .pos-brand,
+    .pos-sidebar .pos-cashier,
+    .pos-sidebar-footer {
+        min-width: 0;
+    }
+
+    .pos-categories {
+        max-width: 100%;
+        overscroll-behavior-x: contain;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .pos-menu {
+        flex: 0 0 auto;
+        width: 100%;
+        min-width: 0;
+        min-height: clamp(440px, 68vh, 720px);
+        max-height: none;
+        overflow: visible;
+    }
+
+    .pos-cart {
+        flex: 0 0 auto;
+        width: 100%;
+        max-width: none;
+        min-height: 300px;
+        height: min(64vh, 640px);
+        max-height: 640px;
+        border-left: 0;
+        border-top: 1px solid rgba(0, 0, 0, 0.06);
+    }
+
+    .pos-cart-items {
+        flex: 1 1 auto;
+        overflow-y: auto;
+    }
+
+    .pos-page .modal-dialog {
+        margin: 0.75rem auto;
+    }
+}
+
+@supports (height: 100dvh) {
+    @media (max-width: 992px) {
+        body.pos-page {
+            min-height: 100dvh;
+        }
+
+        .pos-wrapper {
+            min-height: 100dvh;
+        }
+    }
+}
+
+@media (max-width: 576px) {
+    .pos-sidebar {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .pos-sidebar .pos-brand {
+        grid-column: 1;
+        min-width: 0;
+    }
+
+    .pos-sidebar-footer {
+        grid-column: 1;
+    }
+
+    .pos-menu {
+        min-height: max(440px, 72vh);
+    }
+
+    .pos-menu-header {
+        align-items: flex-start;
+        padding: 14px 12px;
+    }
+
+    .pos-menu-header h2 {
+        font-size: clamp(17px, 5vw, 21px);
+    }
+
+    .pos-header-right {
+        width: 100%;
+        justify-content: space-between;
+    }
+
+    .pos-clock {
+        max-width: 100%;
+        white-space: nowrap;
+    }
+
+    .pos-cart {
+        height: min(62vh, 520px);
+        min-height: 300px;
+    }
+
+    .cart-item {
+        display: grid;
+        grid-template-columns: 24px minmax(0, 1fr) auto;
+        grid-template-areas:
+            "remove info info"
+            "remove qty total"
+            "remove actions actions";
+        gap: 7px 9px;
+        align-items: center;
+        padding: 12px;
+    }
+
+    .cart-item .remove-btn {
+        grid-area: remove;
+        align-self: start;
+    }
+
+    .cart-item-info {
+        grid-area: info;
+    }
+
+    .cart-item-qty {
+        grid-area: qty;
+        justify-self: start;
+    }
+
+    .cart-item-total {
+        grid-area: total;
+        min-width: 0;
+        white-space: nowrap;
+    }
+
+    .cart-actions {
+        grid-area: actions;
+        flex-direction: row;
+        justify-self: end;
+    }
+
+    .pos-page .modal-dialog {
+        width: calc(100% - 1rem);
+        max-width: none;
+        margin: 0.5rem auto;
+    }
+
+    .pos-page .modal-content {
+        max-height: calc(100vh - 1rem);
+    }
+
+    .review-card-body {
+        gap: 10px;
+        padding: 12px;
+    }
+
+    .review-card-footer {
+        justify-content: flex-start;
+        padding: 9px 12px;
+    }
+
+    .review-card-footer .rc-actions {
+        margin-left: auto;
+    }
+}
+
+@supports (height: 100dvh) {
+    @media (max-width: 576px) {
+        .pos-page .modal-content {
+            max-height: calc(100dvh - 1rem);
+        }
+    }
+}
+
+@media (max-width: 400px) {
+    .pos-sidebar .pos-brand {
+        padding-right: 10px;
+        padding-left: 10px;
+    }
+
+    .pos-sidebar .pos-cashier-info .name {
+        max-width: 130px;
+    }
+
+    .pos-menu-header {
+        padding-right: 10px;
+        padding-left: 10px;
+    }
+
+    .pos-menu-header .count,
+    .pos-clock {
+        padding: 5px 8px;
+        font-size: 10px;
+    }
+
+    #customizeModal .modal-options-grid,
+    #customizeModal .qty-summary-row {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    #customizeModal .addons-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    #customizeModal .modal-footer-bar {
+        flex-direction: column-reverse;
+    }
+
+    #customizeModal .modal-footer-bar .modal-btn {
+        width: 100%;
+    }
+}
+
+.pos-sidebar .pos-brand {
+    grid-template-columns: 58px minmax(0, 1fr);
+    padding-left: 56px;
+}
+
+.pos-sidebar .pos-logo {
+    width: 58px;
+    height: 58px;
+}
+
+.pos-sidebar .pos-brand h1 {
+    font-size: 20px;
+    transform: none;
+}
+
+@media (max-width: 992px) {
+    .pos-sidebar .pos-brand {
+        grid-template-columns: 48px minmax(0, 1fr);
+        padding-left: 38px;
+    }
+
+    .pos-sidebar .pos-logo {
+        width: 48px;
+        height: 48px;
+    }
+
+    .pos-sidebar .pos-brand h1 {
+        font-size: 17px;
+    }
+}
+
+@media (max-width: 576px) {
+    .pos-sidebar .pos-brand {
+        grid-template-columns: 44px minmax(0, 1fr);
+        padding-left: 30px;
+    }
+
+    .pos-sidebar .pos-logo {
+        width: 44px;
+        height: 44px;
+    }
+
+    .pos-sidebar .pos-brand h1 {
+        font-size: 16px;
+    }
+}
+
+@media (max-width: 400px) {
+    .pos-sidebar .pos-brand {
+        grid-template-columns: 40px minmax(0, 1fr);
+        padding-left: 24px;
+    }
+
+    .pos-sidebar .pos-logo {
+        width: 40px;
+        height: 40px;
+    }
+
+    .pos-sidebar .pos-brand h1 {
+        font-size: 15px;
+    }
+}
+
+.pos-cart-header {
+    min-height: 90px;
+    padding: 22px 28px;
+}
+
+.pos-cart-header h3 {
+    font-size: 25px;
+}
+
+.pos-cart-header .cart-count {
+    min-width: 40px;
+    min-height: 38px;
+    font-size: 17px;
+}
+
+.pos-cart-items {
+    padding: 18px 14px;
+}
+
+.pos-cart .cart-item {
+    column-gap: 18px;
+    row-gap: 15px;
+    margin: 0 4px 16px;
+    padding: 22px 20px 19px;
+    border-radius: 19px;
+}
+
+.pos-cart .cart-item-info .item-name {
+    font-size: 19px;
+    line-height: 1.4;
+}
+
+.pos-cart .cart-item-info .item-price {
+    font-size: 17px;
+}
+
+.pos-cart .cart-item .item-details {
+    margin-top: 4px;
+    font-size: 14px;
+    line-height: 1.5;
+    white-space: normal;
+}
+
+.pos-cart .cart-item-qty {
+    gap: 10px;
+    padding: 5px;
+}
+
+.pos-cart .cart-item-qty .qty-btn {
+    width: 36px;
+    height: 36px;
+    font-size: 20px;
+}
+
+.pos-cart .cart-item-qty .qty-val {
+    min-width: 28px;
+    font-size: 18px;
+}
+
+.pos-cart .cart-item-total {
+    min-width: 88px;
+    font-size: 20px;
+}
+
+.pos-cart-summary {
+    padding: 22px 28px;
+}
+
+.pos-cart-summary .summary-row {
+    font-size: 18px;
+}
+
+.pos-cart-summary .summary-row.total {
+    font-size: 22px;
+}
+
+.pos-cart .pos-checkout-btn {
+    min-height: 60px;
+    font-size: 19px;
+}
+
+@media (max-width: 576px) {
+    .pos-cart-header {
+        min-height: 70px;
+        padding: 16px;
+    }
+
+    .pos-cart-header h3 {
+        font-size: 22px;
+    }
+
+    .pos-cart-items {
+        padding: 12px 8px;
+    }
+
+    .pos-cart .cart-item {
+        column-gap: 12px;
+        row-gap: 11px;
+        padding: 17px 15px;
+    }
+
+    .pos-cart .cart-item-info .item-name {
+        font-size: 18px;
+    }
+
+    .pos-cart .cart-item-info .item-price {
+        font-size: 15px;
+    }
+
+    .pos-cart .cart-item .item-details {
+        font-size: 13px;
+    }
+
+    .pos-cart .cart-item-qty .qty-btn {
+        width: 32px;
+        height: 32px;
+    }
+
+    .pos-cart .cart-item-qty .qty-val {
+        font-size: 16px;
+    }
+
+    .pos-cart .cart-item-total {
+        font-size: 18px;
+    }
+}
 </style>
 
 <div class="pos-wrapper">
@@ -2040,52 +5379,58 @@ body.pos-page {
     <aside class="pos-sidebar">
         <div class="pos-brand">
             <div class="pos-logo">
-                <svg viewBox="0 0 24 24" fill="none" stroke="#f5f0eb" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M18 8h1a4 4 0 0 1 0 8h-1"/>
-                    <path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/>
-                    <line x1="6" y1="1" x2="6" y2="4"/>
-                    <line x1="10" y1="1" x2="10" y2="4"/>
-                    <line x1="14" y1="1" x2="14" y2="4"/>
-                </svg>
+                <img src="<?= BASE_URL ?>/assets/images/brew-bean-logo.svg?v=<?= filemtime(__DIR__ . '/../../assets/images/brew-bean-logo.svg') ?>" alt="" aria-hidden="true">
             </div>
             <h1>Brew & Bean</h1>
-            <p>Brewing Excellence</p>
+            <p>Point of Sale</p>
         </div>
 
-        <div class="pos-cashier">
-            <div class="pos-cashier-avatar"><?php echo strtoupper(substr($cashier_name, 0, 1)); ?></div>
-            <div class="pos-cashier-info">
-                <div class="label">Cashier</div>
-                <div class="name"><?php echo htmlspecialchars($cashier_name); ?></div>
+        <div class="pos-sidebar-content">
+            <div class="pos-sidebar-tabs">
+                <button class="s-tab active" data-stab="menu" onclick="switchSTab('menu', this)"><i class="bi bi-grid me-2"></i>Menu</button>
+            </div>
+
+            <div class="pos-search-wrap">
+                <div class="input-group">
+                    <span class="input-group-text"><i class="bi bi-search"></i></span>
+                    <input type="text" class="form-control" id="posSearch" placeholder="Search products..." autocomplete="off">
+                </div>
+            </div>
+
+            <div class="pos-categories" id="stabMenu">
+                <div class="pos-categories-label">Coffee categories</div>
+                <button class="cat-btn active" data-category="all" onclick="filterCategory('all', this)">
+                    <i class="bi bi-grid-3x3-gap-fill me-2"></i>All <span class="cat-count"><?php echo count($products); ?></span>
+                </button>
+                <?php foreach ($categories as $cat): ?>
+                <button class="cat-btn" data-category="<?php echo $cat['category_id']; ?>" onclick="filterCategory(<?php echo $cat['category_id']; ?>, this)">
+                    <i class="bi bi-cup-hot me-2"></i><?php echo htmlspecialchars($cat['name']); ?>
+                    <span class="cat-count"><?php echo count(array_filter($products, fn($p) => $p['category_id'] == $cat['category_id'])); ?></span>
+                </button>
+                <?php endforeach; ?>
             </div>
         </div>
 
-        <div class="pos-search-wrap">
-            <div class="input-group">
-                <span class="input-group-text"><i class="bi bi-search"></i></span>
-                <input type="text" class="form-control" id="posSearch" placeholder="Search products..." autocomplete="off">
+        <div class="pos-sidebar-footer">
+            <div class="pos-sidebar-status">
+                <div class="pos-sidebar-status-heading">
+                    <span>Available items</span>
+                    <strong><?php echo $availableProductCount; ?> / <?php echo count($products); ?></strong>
+                </div>
+                <div class="pos-sidebar-status-track" role="progressbar" aria-label="Available products" aria-valuemin="0" aria-valuemax="<?php echo max(1, count($products)); ?>" aria-valuenow="<?php echo $availableProductCount; ?>">
+                    <span style="width: <?php echo $availableProductPercent; ?>%;"></span>
+                </div>
+                <p>Ready to add to an order</p>
+            </div>
+
+            <div class="pos-cashier">
+                <div class="pos-cashier-avatar"><?php echo strtoupper(substr($cashier_name, 0, 1)); ?></div>
+                <div class="pos-cashier-info">
+                    <div class="name"><?php echo htmlspecialchars($cashier_name); ?></div>
+                    <div class="label">Cashier</div>
+                </div>
             </div>
         </div>
-
-
-
-        <div class="pos-sidebar-tabs">
-            <button class="s-tab active" data-stab="menu" onclick="switchSTab('menu', this)"><i class="bi bi-menu-app me-1"></i>Menu</button>
-        </div>
-
-        <div class="pos-categories" id="stabMenu">
-            <div class="pos-categories-label">Categories</div>
-            <button class="cat-btn active" data-category="all" onclick="filterCategory('all', this)">
-                <i class="bi bi-grid-3x3-gap-fill me-2"></i>All <span class="cat-count"><?php echo count($products); ?></span>
-            </button>
-            <?php foreach ($categories as $cat): ?>
-            <button class="cat-btn" data-category="<?php echo $cat['category_id']; ?>" onclick="filterCategory(<?php echo $cat['category_id']; ?>, this)">
-                <i class="bi bi-cup-hot me-2"></i><?php echo htmlspecialchars($cat['name']); ?>
-                <span class="cat-count"><?php echo count(array_filter($products, fn($p) => $p['category_id'] == $cat['category_id'])); ?></span>
-            </button>
-            <?php endforeach; ?>
-        </div>
-
     </aside>
 
     <main class="pos-menu">
@@ -2097,6 +5442,19 @@ body.pos-page {
             </div>
         </div>
         <div id="pos-pour-root" class="pos-pour-root"></div>
+        <svg aria-hidden="true" focusable="false" width="0" height="0" style="position:absolute;overflow:hidden;">
+            <defs>
+                <filter id="pos-taro-liquid-tint" color-interpolation-filters="sRGB">
+                    <feColorMatrix type="matrix" values="0.90 0.03 0.02 0 0.02 0.18 0.52 0.12 0 0.02 0.48 0.18 0.80 0 0.02 0 0 0 1 0"/>
+                </filter>
+                <filter id="pos-okinawa-liquid-tint" color-interpolation-filters="sRGB">
+                    <feColorMatrix type="matrix" values="0.65 0.04 0.02 0 0.02 0.45 0.04 0.03 0 0.01 0.26 0.02 0.04 0 0.01 0 0 0 1 0"/>
+                </filter>
+                <filter id="pos-iced-tea-liquid-tint" color-interpolation-filters="sRGB">
+                    <feColorMatrix type="matrix" values="0.82 0 0 0 0.24 0 0.76 0 0 0.16 0 0 0.72 0 0.04 0 0 0 1 0"/>
+                </filter>
+            </defs>
+        </svg>
         <div class="pos-products" id="productGrid" style="display:none;" aria-hidden="true">
             <?php foreach ($products as $product):
                 $productImg = resolveProductImage($product['image'] ?? null, $product['name'], false);
@@ -2143,9 +5501,9 @@ body.pos-page {
         </div>
         <div class="pos-cart-items" id="cartItems">
             <div class="cart-empty" id="cartEmpty">
-                <i class="bi bi-cart-x"></i>
-                <p>Select products to start an order</p>
-                <small>Click on a menu item to add it</small>
+                <i class="bi bi-cup-hot"></i>
+                <p>Your order is brewing</p>
+                <small>Choose a coffee to get started</small>
             </div>
         </div>
         <div class="pos-cart-summary" id="cartSummary" style="display:none;">
@@ -2169,10 +5527,18 @@ body.pos-page {
 
 </div>
 
-<div class="modal fade" id="customizeModal" tabindex="-1">
-    <div class="modal-dialog modal-dialog-centered modal-lg" style="max-height:90vh;">
-        <div class="modal-content" style="border-radius:18px;border:none;box-shadow:0 20px 60px rgba(0,0,0,0.25);overflow:hidden;">
-            <div class="modal-body" style="padding:20px 24px 8px;max-height:calc(90vh - 68px);overflow-y:auto;">
+<div class="modal fade" id="customizeModal" tabindex="-1" aria-labelledby="customizeModalTitle">
+    <div class="modal-dialog modal-dialog-centered modal-lg customize-dialog">
+        <div class="modal-content customize-content">
+            <div class="modal-header customize-header">
+                <div class="customize-heading">
+                    <span class="customize-kicker">YOUR CUP, YOUR WAY</span>
+                    <h2 class="modal-title" id="customizeModalTitle"><i class="bi bi-cup-hot"></i>Customize your drink</h2>
+                    <p class="customize-subtitle">Make it a little more you.</p>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close customization"></button>
+            </div>
+            <div class="modal-body customize-body">
 
                 <div class="modal-product-summary" id="modalProductSummary">
                     <div class="summary-img" id="modalProductImg">
@@ -2239,41 +5605,59 @@ body.pos-page {
                 <div class="modal-option full-width">
                     <span class="opt-label">Add-ons</span>
                     <div class="addons-grid" id="modalAddons">
-                        <div class="addon-card" onclick="toggleAddon(this)">
-                            <input type="checkbox" id="addon_extra_shot" data-price="25">
-                            <span class="check-box"><i class="bi bi-check"></i></span>
+                        <div class="addon-card" id="addon_extra_shot" data-price="25" data-quantity="0">
                             <span class="addon-name">Extra Shot</span>
                             <span class="addon-price">+₱25</span>
+                            <span class="addon-quantity-control">
+                                <button type="button" onclick="changeAddonQuantity('addon_extra_shot', -1)" aria-label="Remove one Extra Shot">−</button>
+                                <span class="addon-quantity-value" id="addon_qty_extra_shot">0</span>
+                                <button type="button" onclick="changeAddonQuantity('addon_extra_shot', 1)" aria-label="Add one Extra Shot">+</button>
+                            </span>
                         </div>
-                        <div class="addon-card" onclick="toggleAddon(this)">
-                            <input type="checkbox" id="addon_vanilla" data-price="15">
-                            <span class="check-box"><i class="bi bi-check"></i></span>
+                        <div class="addon-card" id="addon_vanilla" data-price="15" data-quantity="0">
                             <span class="addon-name">Vanilla Syrup</span>
                             <span class="addon-price">+₱15</span>
+                            <span class="addon-quantity-control">
+                                <button type="button" onclick="changeAddonQuantity('addon_vanilla', -1)" aria-label="Remove one Vanilla Syrup">−</button>
+                                <span class="addon-quantity-value" id="addon_qty_vanilla">0</span>
+                                <button type="button" onclick="changeAddonQuantity('addon_vanilla', 1)" aria-label="Add one Vanilla Syrup">+</button>
+                            </span>
                         </div>
-                        <div class="addon-card" onclick="toggleAddon(this)">
-                            <input type="checkbox" id="addon_caramel" data-price="15">
-                            <span class="check-box"><i class="bi bi-check"></i></span>
+                        <div class="addon-card" id="addon_caramel" data-price="15" data-quantity="0">
                             <span class="addon-name">Caramel Sauce</span>
                             <span class="addon-price">+₱15</span>
+                            <span class="addon-quantity-control">
+                                <button type="button" onclick="changeAddonQuantity('addon_caramel', -1)" aria-label="Remove one Caramel Sauce">−</button>
+                                <span class="addon-quantity-value" id="addon_qty_caramel">0</span>
+                                <button type="button" onclick="changeAddonQuantity('addon_caramel', 1)" aria-label="Add one Caramel Sauce">+</button>
+                            </span>
                         </div>
-                        <div class="addon-card" onclick="toggleAddon(this)">
-                            <input type="checkbox" id="addon_whipped_cream" data-price="20">
-                            <span class="check-box"><i class="bi bi-check"></i></span>
+                        <div class="addon-card" id="addon_whipped_cream" data-price="20" data-quantity="0">
                             <span class="addon-name">Whipped Cream</span>
                             <span class="addon-price">+₱20</span>
+                            <span class="addon-quantity-control">
+                                <button type="button" onclick="changeAddonQuantity('addon_whipped_cream', -1)" aria-label="Remove one Whipped Cream">−</button>
+                                <span class="addon-quantity-value" id="addon_qty_whipped_cream">0</span>
+                                <button type="button" onclick="changeAddonQuantity('addon_whipped_cream', 1)" aria-label="Add one Whipped Cream">+</button>
+                            </span>
                         </div>
-                        <div class="addon-card" onclick="toggleAddon(this)">
-                            <input type="checkbox" id="addon_soy_milk" data-price="20">
-                            <span class="check-box"><i class="bi bi-check"></i></span>
+                        <div class="addon-card" id="addon_soy_milk" data-price="20" data-quantity="0">
                             <span class="addon-name">Soy Milk</span>
                             <span class="addon-price">+₱20</span>
+                            <span class="addon-quantity-control">
+                                <button type="button" onclick="changeAddonQuantity('addon_soy_milk', -1)" aria-label="Remove one Soy Milk">−</button>
+                                <span class="addon-quantity-value" id="addon_qty_soy_milk">0</span>
+                                <button type="button" onclick="changeAddonQuantity('addon_soy_milk', 1)" aria-label="Add one Soy Milk">+</button>
+                            </span>
                         </div>
-                        <div class="addon-card" onclick="toggleAddon(this)">
-                            <input type="checkbox" id="addon_almond_milk" data-price="25">
-                            <span class="check-box"><i class="bi bi-check"></i></span>
+                        <div class="addon-card" id="addon_almond_milk" data-price="25" data-quantity="0">
                             <span class="addon-name">Almond Milk</span>
                             <span class="addon-price">+₱25</span>
+                            <span class="addon-quantity-control">
+                                <button type="button" onclick="changeAddonQuantity('addon_almond_milk', -1)" aria-label="Remove one Almond Milk">−</button>
+                                <span class="addon-quantity-value" id="addon_qty_almond_milk">0</span>
+                                <button type="button" onclick="changeAddonQuantity('addon_almond_milk', 1)" aria-label="Add one Almond Milk">+</button>
+                            </span>
                         </div>
                     </div>
                 </div>
@@ -2306,7 +5690,7 @@ body.pos-page {
             </div>
             <div class="modal-footer-bar">
                 <button type="button" class="modal-btn modal-btn-cancel" data-bs-dismiss="modal">Cancel</button>
-                <button type="button" id="modalAddBtn" class="modal-btn modal-btn-primary"><i class="bi bi-cart-plus me-2"></i>Add to Cart</button>
+                <button type="button" id="modalAddBtn" class="modal-btn modal-btn-primary"><i class="bi bi-cart-plus me-2"></i>Add to Order</button>
             </div>
         </div>
     </div>
@@ -2350,18 +5734,20 @@ body.pos-page {
     </div>
 </div>
 
-<div class="modal fade" id="reviewModal" tabindex="-1">
+<div class="modal fade" id="reviewModal" tabindex="-1" aria-labelledby="reviewModalTitle">
     <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg">
-        <div class="modal-content" style="border-radius:18px;border:none;box-shadow:0 20px 60px rgba(0,0,0,0.25);overflow:hidden;">
-            <div class="modal-header" style="border:none;background:#faf7f3;padding:20px 24px 12px;">
-                <h5 class="modal-title" style="font-family:'Playfair Display',serif;font-weight:700;color:#2c1810;font-size:18px;">
-                    <i class="bi bi-receipt me-2"></i>Review Order
-                </h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        <div class="modal-content review-content">
+            <div class="modal-header review-header">
+                <div class="review-heading">
+                    <span class="review-kicker">ALMOST READY</span>
+                    <h2 class="modal-title" id="reviewModalTitle"><i class="bi bi-receipt"></i>Review Order</h2>
+                    <p class="review-subtitle">Check your items and order details before payment.</p>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close review order"></button>
             </div>
-            <div class="modal-body" style="padding:8px 24px 4px;" id="reviewModalBody">
+            <div class="modal-body review-body" id="reviewModalBody">
             </div>
-            <div class="modal-footer review-footer" style="border-top:1px solid #ede5db;padding:14px 24px;background:#faf7f3;gap:10px;">
+            <div class="modal-footer review-footer">
                 <button type="button" class="modal-btn modal-btn-cancel" data-bs-dismiss="modal"><i class="bi bi-arrow-left me-2"></i>Continue Shopping</button>
                 <button type="button" class="modal-btn modal-btn-primary" id="reviewProceedBtn">
                     <i class="bi bi-credit-card me-2"></i>Proceed to Payment
@@ -2371,84 +5757,94 @@ body.pos-page {
     </div>
 </div>
 
-<div class="modal fade" id="paymentModal" tabindex="-1">
-    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg">
-        <div class="modal-content" style="border-radius:18px;border:none;box-shadow:0 20px 60px rgba(0,0,0,0.25);overflow:hidden;">
-            <div class="modal-header" style="border:none;background:#faf7f3;padding:20px 24px 12px;">
-                <h5 class="modal-title" style="font-family:'Playfair Display',serif;font-weight:700;color:#2c1810;font-size:18px;">
-                    <i class="bi bi-credit-card me-2"></i>Payment
-                </h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+<div class="modal fade" id="paymentModal" tabindex="-1" aria-labelledby="paymentModalTitle">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable payment-dialog">
+        <div class="modal-content payment-content">
+            <div class="modal-header payment-header">
+                <div class="payment-heading">
+                    <span class="payment-kicker">ONE LAST SIP</span>
+                    <h2 class="modal-title" id="paymentModalTitle"><i class="bi bi-cup-hot"></i>Complete your order</h2>
+                    <p class="payment-subtitle">Choose how you’d like to pay and you’re all set.</p>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close payment"></button>
             </div>
-            <div class="modal-body" style="padding:16px 24px 8px;">
-                <div class="pmt-grand-total">
-                    <span class="pmt-gt-label">Grand Total</span>
-                    <span class="pmt-gt-value" id="pmtGrandTotal">₱0.00</span>
-                </div>
-
-                <div class="card review-summary-card" style="margin-top:14px;">
-                    <div class="card-body">
-                        <div class="rsc-header">Order Summary</div>
-                        <div class="rsc-row"><span>Subtotal</span><span id="pmtSubtotal">₱0.00</span></div>
-                        <div class="rsc-row"><span>Discount</span><span id="pmtDiscount">₱0.00</span></div>
-                        <div class="rsc-row"><span>VAT</span><span id="pmtTax">₱0.00</span></div>
-                        <div class="rsc-row rsc-grand-total" style="margin-top:8px;"><span>Grand Total</span><span id="pmtGrandTotalDisplay">₱0.00</span></div>
-                    </div>
-                </div>
-
-                <div class="card review-summary-card" style="margin-top:10px;">
-                    <div class="card-body">
-                        <div class="rsc-header">Payment Method</div>
-                        <div class="pmt-options">
-                            <label class="pmt-option" onclick="document.getElementById('pmtCash').checked=true; onPmtMethodChange()">
-                                <input type="radio" name="pmtMethod" id="pmtCash" value="cash" checked onchange="onPmtMethodChange()">
-                                <span class="pmt-icon"><i class="bi bi-cash"></i></span>
-                                <span class="pmt-label">Cash</span>
-                            </label>
-                            <label class="pmt-option" onclick="document.getElementById('pmtGCash').checked=true; onPmtMethodChange()">
-                                <input type="radio" name="pmtMethod" id="pmtGCash" value="gcash" onchange="onPmtMethodChange()">
-                                <span class="pmt-icon"><i class="bi bi-phone"></i></span>
-                                <span class="pmt-label">GCash</span>
-                            </label>
-                            <label class="pmt-option" onclick="document.getElementById('pmtMaya').checked=true; onPmtMethodChange()">
-                                <input type="radio" name="pmtMethod" id="pmtMaya" value="maya" onchange="onPmtMethodChange()">
-                                <span class="pmt-icon"><i class="bi bi-wallet2"></i></span>
-                                <span class="pmt-label">Maya</span>
-                            </label>
-                            <label class="pmt-option" onclick="document.getElementById('pmtCreditCard').checked=true; onPmtMethodChange()">
-                                <input type="radio" name="pmtMethod" id="pmtCreditCard" value="credit_card" onchange="onPmtMethodChange()">
-                                <span class="pmt-icon"><i class="bi bi-credit-card-2-front"></i></span>
-                                <span class="pmt-label">Credit Card</span>
-                            </label>
-                            <label class="pmt-option" onclick="document.getElementById('pmtDebitCard').checked=true; onPmtMethodChange()">
-                                <input type="radio" name="pmtMethod" id="pmtDebitCard" value="debit_card" onchange="onPmtMethodChange()">
-                                <span class="pmt-icon"><i class="bi bi-credit-card-2-back"></i></span>
-                                <span class="pmt-label">Debit Card</span>
-                            </label>
+            <div class="modal-body payment-body">
+                <div class="payment-layout">
+                    <section class="payment-overview">
+                        <div class="pmt-grand-total">
+                            <span class="pmt-gt-label"><i class="bi bi-stars"></i> Total to pay</span>
+                            <span class="pmt-gt-value" id="pmtGrandTotal">₱0.00</span>
+                            <span class="pmt-total-note">Thanks for choosing Brew &amp; Bean</span>
                         </div>
-                    </div>
-                </div>
-
-                <div class="pmt-cash-section" id="pmtCashSection">
-                    <div class="pmt-cash-row">
-                        <div class="pmt-cash-field">
-                            <span class="pmt-cash-label">Cash Received</span>
-                            <div class="pmt-input-wrap">
-                                <span class="pmt-currency">₱</span>
-                                <input type="number" class="pmt-cash-input" id="cashReceived" placeholder="0.00" step="0.01" min="0" oninput="onCashReceivedChange()">
+                        <div class="card review-summary-card pmt-summary-card">
+                            <div class="card-body">
+                                <div class="rsc-header"><i class="bi bi-receipt-cutoff"></i>Order Summary</div>
+                                <div class="rsc-row"><span>Subtotal</span><span id="pmtSubtotal">₱0.00</span></div>
+                                <div class="rsc-row"><span>Discount</span><span id="pmtDiscount">₱0.00</span></div>
+                                <div class="rsc-row"><span>VAT</span><span id="pmtTax">₱0.00</span></div>
+                                <div class="rsc-row rsc-grand-total"><span>Grand Total</span><span id="pmtGrandTotalDisplay">₱0.00</span></div>
                             </div>
                         </div>
-                        <div class="pmt-change-display">
-                            <span class="pmt-cash-label">Change</span>
-                            <span class="pmt-change-value" id="changeDisplay">₱0.00</span>
+                    </section>
+                    <section class="payment-method-panel">
+                        <div class="card review-summary-card pmt-method-card">
+                            <div class="card-body">
+                                <div class="pmt-section-heading">
+                                    <span class="pmt-section-icon"><i class="bi bi-wallet2"></i></span>
+                                    <span><strong>Payment method</strong><small>Pick your preferred way to pay</small></span>
+                                </div>
+                                <div class="pmt-options">
+                                    <label class="pmt-option" onclick="document.getElementById('pmtCash').checked=true; onPmtMethodChange()">
+                                        <input type="radio" name="pmtMethod" id="pmtCash" value="cash" checked onchange="onPmtMethodChange()">
+                                        <span class="pmt-icon"><i class="bi bi-cash-coin"></i></span>
+                                        <span class="pmt-label">Cash</span>
+                                    </label>
+                                    <label class="pmt-option" onclick="document.getElementById('pmtGCash').checked=true; onPmtMethodChange()">
+                                        <input type="radio" name="pmtMethod" id="pmtGCash" value="gcash" onchange="onPmtMethodChange()">
+                                        <span class="pmt-icon"><i class="bi bi-phone"></i></span>
+                                        <span class="pmt-label">GCash</span>
+                                    </label>
+                                    <label class="pmt-option" onclick="document.getElementById('pmtMaya').checked=true; onPmtMethodChange()">
+                                        <input type="radio" name="pmtMethod" id="pmtMaya" value="maya" onchange="onPmtMethodChange()">
+                                        <span class="pmt-icon"><i class="bi bi-wallet2"></i></span>
+                                        <span class="pmt-label">Maya</span>
+                                    </label>
+                                    <label class="pmt-option" onclick="document.getElementById('pmtCreditCard').checked=true; onPmtMethodChange()">
+                                        <input type="radio" name="pmtMethod" id="pmtCreditCard" value="credit_card" onchange="onPmtMethodChange()">
+                                        <span class="pmt-icon"><i class="bi bi-credit-card-2-front"></i></span>
+                                        <span class="pmt-label">Credit Card</span>
+                                    </label>
+                                    <label class="pmt-option" onclick="document.getElementById('pmtDebitCard').checked=true; onPmtMethodChange()">
+                                        <input type="radio" name="pmtMethod" id="pmtDebitCard" value="debit_card" onchange="onPmtMethodChange()">
+                                        <span class="pmt-icon"><i class="bi bi-credit-card-2-back"></i></span>
+                                        <span class="pmt-label">Debit Card</span>
+                                    </label>
+                                </div>
+                            </div>
                         </div>
+                        <div class="pmt-cash-section" id="pmtCashSection">
+                            <div class="pmt-cash-heading"><i class="bi bi-cash-stack"></i><span>Cash payment</span></div>
+                            <div class="pmt-cash-row">
+                                <div class="pmt-cash-field">
+                                    <label class="pmt-cash-label" for="cashReceived">Cash received</label>
+                                    <div class="pmt-input-wrap">
+                                        <span class="pmt-currency">₱</span>
+                                        <input type="number" class="pmt-cash-input" id="cashReceived" placeholder="0.00" step="0.01" min="0" oninput="onCashReceivedChange()">
+                                    </div>
+                                </div>
+                                <div class="pmt-change-display">
+                                    <span class="pmt-cash-label">Change</span>
+                                    <span class="pmt-change-value" id="changeDisplay">₱0.00</span>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
                     </div>
                 </div>
-            </div>
-            <div class="modal-footer review-footer" style="border-top:1px solid #ede5db;padding:14px 24px;background:#faf7f3;gap:10px;">
-                <button type="button" class="modal-btn modal-btn-cancel" data-bs-dismiss="modal"><i class="bi bi-x-lg me-2"></i>Cancel</button>
+            <div class="modal-footer payment-footer">
+                <button type="button" class="modal-btn modal-btn-cancel" data-bs-dismiss="modal"><i class="bi bi-arrow-left me-2"></i>Back to review</button>
                 <button type="button" class="modal-btn modal-btn-primary" id="processPaymentBtn">
-                    <i class="bi bi-check2-circle me-2"></i>Process Payment
+                    <i class="bi bi-check2-circle me-2"></i>Complete Payment
                 </button>
             </div>
         </div>
@@ -2714,7 +6110,1052 @@ body.pos-page {
     text-align: right;
     max-width: 60%;
 }
-</style>
+
+@media (max-width: 576px) {
+    .pmt-options {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 7px;
+    }
+
+    .pmt-option {
+        min-width: 0;
+        padding: 12px 6px 10px;
+    }
+
+    .pmt-option .pmt-icon {
+        font-size: 24px;
+    }
+
+    .pmt-cash-row {
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    .pmt-cash-field,
+    .pmt-change-display {
+        width: 100%;
+        min-width: 0;
+    }
+
+    .pmt-cash-input {
+        font-size: 18px;
+    }
+
+    .success-actions {
+        flex-direction: column;
+    }
+
+    .success-actions .modal-btn {
+        width: 100%;
+    }
+}
+
+@media (max-width: 400px) {
+    .pmt-options {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .pmt-grand-total {
+        padding: 14px;
+    }
+
+    .pmt-gt-value {
+        font-size: clamp(26px, 9vw, 34px);
+    }
+
+    .s-detail {
+        flex-wrap: wrap;
+        gap: 4px 12px;
+    }
+
+    .s-value {
+        overflow-wrap: anywhere;
+        text-align: right;
+    }
+}
+
+    #paymentModal .payment-dialog {
+        width: calc(100% - 2rem);
+        max-width: 900px;
+    }
+
+    #paymentModal .payment-content {
+        max-height: calc(100vh - 2rem);
+        overflow: hidden;
+        border: 1px solid rgba(120, 75, 35, .14);
+        border-radius: 28px;
+        background: #fffdf9;
+        box-shadow: 0 28px 80px rgba(42, 27, 16, .28);
+        font-family: 'Poppins', sans-serif;
+    }
+
+    #paymentModal .payment-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 21px 26px 18px;
+        border: 0;
+        border-bottom: 1px solid #eee5da;
+        background:
+            radial-gradient(circle at 94% 0, rgba(201, 164, 119, .2) 0 58px, transparent 59px),
+            linear-gradient(115deg, #f8eddd, #fffaf2 62%, #fffdf9);
+    }
+
+    #paymentModal .payment-heading {
+        min-width: 0;
+    }
+
+    #paymentModal .payment-kicker {
+        display: block;
+        margin: 0 0 5px 50px;
+        color: #a16d3e;
+        font-size: 9px;
+        font-weight: 800;
+        letter-spacing: 1.65px;
+    }
+
+    #paymentModal .payment-header .modal-title {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 0;
+        color: #3a271d;
+        font-family: 'Poppins', sans-serif;
+        font-size: 21px;
+        font-weight: 700;
+        letter-spacing: -.35px;
+    }
+
+    #paymentModal .payment-header .modal-title i {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 40px;
+        height: 40px;
+        border: 1px solid #ead8c1;
+        border-radius: 14px;
+        background: linear-gradient(145deg, #fffaf0, #ead6b9);
+        box-shadow: inset 0 1px rgba(255,255,255,.9), 0 5px 12px rgba(90,55,25,.08);
+        color: #8d592f;
+        font-size: 18px;
+    }
+
+    #paymentModal .payment-subtitle {
+        margin: 4px 0 0 50px;
+        color: #806c58;
+        font-size: 12px;
+    }
+
+    #paymentModal .payment-header .btn-close {
+        flex: 0 0 auto;
+        width: 38px;
+        height: 38px;
+        margin: 0;
+        border: 1px solid #e8d8c3;
+        border-radius: 13px;
+        background-color: rgba(255, 253, 249, .85);
+        background-size: 11px;
+        opacity: .8;
+    }
+
+    #paymentModal .payment-body {
+        padding: 22px 26px 24px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        background:
+            radial-gradient(circle at 0 0, rgba(233, 213, 184, .14), transparent 210px),
+            #fffdf9;
+    }
+
+    #paymentModal .payment-layout {
+        display: grid;
+        grid-template-columns: minmax(250px, .82fr) minmax(0, 1.18fr);
+        align-items: start;
+        gap: 18px;
+    }
+
+    #paymentModal .payment-overview,
+    #paymentModal .payment-method-panel {
+        display: grid;
+        min-width: 0;
+        gap: 13px;
+    }
+
+    #paymentModal .pmt-grand-total {
+        position: relative;
+        overflow: hidden;
+        padding: 22px 20px;
+        border: 1px solid rgba(255,255,255,.2);
+        border-radius: 20px;
+        background:
+            radial-gradient(circle at 95% 0, rgba(246, 224, 190, .22) 0 48px, transparent 49px),
+            linear-gradient(135deg, #5c3b28, #3a271d 78%);
+        box-shadow: 0 12px 24px rgba(58,39,29,.16);
+        text-align: left;
+    }
+
+    #paymentModal .pmt-gt-label {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        margin: 0 0 8px;
+        color: #e7c89f;
+        font-family: 'Poppins', sans-serif;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 1.2px;
+        text-transform: uppercase;
+    }
+
+    #paymentModal .pmt-gt-label i {
+        font-size: 13px;
+    }
+
+    #paymentModal .pmt-gt-value {
+        color: #fffaf2;
+        font-family: 'Poppins', sans-serif;
+        font-size: clamp(29px, 5vw, 38px);
+        font-weight: 700;
+        letter-spacing: -.8px;
+        line-height: 1.15;
+    }
+
+    #paymentModal .pmt-total-note {
+        display: block;
+        margin-top: 9px;
+        color: rgba(255,250,242,.72);
+        font-size: 11px;
+    }
+
+    #paymentModal .pmt-summary-card,
+    #paymentModal .pmt-method-card {
+        margin: 0;
+        border: 1px solid #eadfce;
+        border-radius: 18px;
+        background: rgba(255,254,250,.96);
+        box-shadow: 0 5px 16px rgba(90,55,25,.045);
+    }
+
+    #paymentModal .pmt-summary-card .card-body,
+    #paymentModal .pmt-method-card .card-body {
+        padding: 17px 18px;
+    }
+
+    #paymentModal .pmt-summary-card .rsc-header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 8px;
+        color: #493627;
+        font-family: 'Poppins', sans-serif;
+        font-size: 14px;
+        font-weight: 700;
+    }
+
+    #paymentModal .pmt-summary-card .rsc-header i {
+        color: #9a6b41;
+    }
+
+    #paymentModal .pmt-summary-card .rsc-row {
+        padding: 5px 0;
+        color: #705b48;
+        font-size: 12px;
+    }
+
+    #paymentModal .pmt-summary-card .rsc-grand-total {
+        margin-top: 6px;
+        padding-top: 10px;
+        border-color: #e7d9c6;
+        color: #3a271d;
+        font-size: 13px;
+    }
+
+    #paymentModal .pmt-summary-card .rsc-grand-total span:last-child {
+        color: #8e592f;
+        font-size: 16px;
+    }
+
+    #paymentModal .pmt-section-heading {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        margin-bottom: 15px;
+    }
+
+    #paymentModal .pmt-section-icon {
+        display: inline-flex;
+        flex: 0 0 auto;
+        align-items: center;
+        justify-content: center;
+        width: 38px;
+        height: 38px;
+        border: 1px solid #ead8c1;
+        border-radius: 13px;
+        background: linear-gradient(145deg, #fffaf0, #f0dfc8);
+        color: #8d592f;
+        font-size: 17px;
+    }
+
+    #paymentModal .pmt-section-heading strong,
+    #paymentModal .pmt-section-heading small {
+        display: block;
+    }
+
+    #paymentModal .pmt-section-heading strong {
+        color: #493627;
+        font-size: 14px;
+        font-weight: 700;
+    }
+
+    #paymentModal .pmt-section-heading small {
+        margin-top: 2px;
+        color: #806c58;
+        font-size: 11px;
+    }
+
+    #paymentModal .pmt-options {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 9px;
+    }
+
+    #paymentModal .pmt-option {
+        min-width: 0;
+        min-height: 91px;
+        gap: 8px;
+        padding: 13px 7px 11px;
+        border: 1px solid #eee2d1;
+        border-radius: 15px;
+        background: linear-gradient(145deg, #fffefa, #fffaf2);
+        box-shadow: 0 3px 8px rgba(90,55,25,.025);
+        transition: border-color .18s ease, background .18s ease, box-shadow .18s ease, transform .18s ease;
+    }
+
+    #paymentModal .pmt-option:hover {
+        transform: translateY(-2px);
+        border-color: #d7b58b;
+        background: #fff8eb;
+    }
+
+    #paymentModal .pmt-option:focus-within {
+        outline: 3px solid rgba(185,122,69,.2);
+        outline-offset: 2px;
+    }
+
+    #paymentModal .pmt-option:has(input:checked) {
+        border-color: #bd8f60;
+        background: linear-gradient(145deg, #fff6e8, #f6e8d4);
+        box-shadow: inset 0 0 0 1px rgba(189,143,96,.18), 0 5px 12px rgba(120,75,35,.08);
+    }
+
+    #paymentModal .pmt-option .pmt-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 36px;
+        height: 36px;
+        border-radius: 12px;
+        background: #f5eadb;
+        color: #95643b;
+        font-size: 18px;
+    }
+
+    #paymentModal .pmt-option:has(input:checked) .pmt-icon {
+        background: #e9d2b4;
+        color: #754a2c;
+    }
+
+    #paymentModal .pmt-option .pmt-label {
+        color: #493627;
+        font-family: 'Poppins', sans-serif;
+        font-size: 10px;
+        font-weight: 600;
+        line-height: 1.25;
+    }
+
+    #paymentModal .pmt-cash-section {
+        margin: 0;
+        padding: 16px;
+        border: 1px solid #eadfce;
+        border-radius: 18px;
+        background: linear-gradient(120deg, #fbf3e8, #fffaf3);
+        box-shadow: 0 4px 12px rgba(90,55,25,.035);
+    }
+
+    #paymentModal .pmt-cash-heading {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 13px;
+        color: #493627;
+        font-size: 13px;
+        font-weight: 700;
+    }
+
+    #paymentModal .pmt-cash-heading i {
+        color: #9a6b41;
+        font-size: 16px;
+    }
+
+    #paymentModal .pmt-cash-row {
+        gap: 11px;
+        align-items: stretch;
+    }
+
+    #paymentModal .pmt-cash-label {
+        color: #806c58;
+        font-family: 'Poppins', sans-serif;
+        font-size: 10px;
+        letter-spacing: .55px;
+    }
+
+    #paymentModal .pmt-cash-input {
+        min-height: 48px;
+        padding: 10px 12px 10px 34px;
+        border: 1px solid #e8d8c3;
+        border-radius: 12px;
+        background: #fffefa;
+        color: #493627;
+        font-family: 'Poppins', sans-serif;
+        font-size: 20px;
+        box-shadow: inset 0 1px 2px rgba(90,55,25,.035);
+    }
+
+    #paymentModal .pmt-cash-input:focus {
+        border-color: #b97a45;
+        box-shadow: 0 0 0 3px rgba(185,122,69,.12);
+        outline: 0;
+    }
+
+    #paymentModal .pmt-currency {
+        left: 13px;
+        color: #8e592f;
+        font-family: 'Poppins', sans-serif;
+        font-size: 17px;
+    }
+
+    #paymentModal .pmt-change-display {
+        display: flex;
+        flex: 0 0 130px;
+        flex-direction: column;
+        justify-content: center;
+        min-width: 0;
+        padding: 10px;
+        border: 1px solid #e8d8c3;
+        border-radius: 12px;
+        background: rgba(255,254,250,.88);
+    }
+
+    #paymentModal .pmt-change-value {
+        margin-top: 3px;
+        color: #795b39;
+        font-family: 'Poppins', sans-serif;
+        font-size: 20px;
+        font-weight: 700;
+    }
+
+    #paymentModal .payment-footer {
+        display: flex;
+        gap: 12px;
+        padding: 14px 26px;
+        border-top: 1px solid #eee5da;
+        background: linear-gradient(180deg, #fffdf9, #f8f0e5);
+    }
+
+    #paymentModal .payment-footer .modal-btn {
+        min-height: 48px;
+        padding: 11px 18px;
+        border-radius: 13px;
+        font-family: 'Poppins', sans-serif;
+        font-size: 13px;
+        font-weight: 600;
+    }
+
+    #paymentModal .payment-footer .modal-btn-primary {
+        background: linear-gradient(115deg, #e5c59b, #d2a779 48%, #bd8f60);
+        color: #493627;
+        box-shadow: 0 7px 16px rgba(120,75,35,.16);
+    }
+
+    #paymentModal .payment-footer .modal-btn-primary:hover {
+        background: linear-gradient(115deg, #edd4af, #dfb98e 48%, #c99b6d);
+    }
+
+    #paymentModal .payment-footer .modal-btn-cancel {
+        border-color: #e6d8c6;
+        background: #fffefa;
+        color: #6b513c;
+    }
+
+    @media (max-width: 760px) {
+        #paymentModal .payment-layout {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        #paymentModal .payment-overview {
+            grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+            align-items: stretch;
+        }
+    }
+
+    @media (max-width: 576px) {
+        #paymentModal .payment-dialog {
+            width: calc(100% - 1rem);
+            margin: .5rem auto;
+        }
+
+        #paymentModal .payment-content {
+            max-height: calc(100vh - 1rem);
+            border-radius: 22px;
+        }
+
+        #paymentModal .payment-header {
+            padding: 16px;
+        }
+
+        #paymentModal .payment-header .modal-title {
+            gap: 8px;
+            font-size: 18px;
+        }
+
+        #paymentModal .payment-header .modal-title i {
+            width: 34px;
+            height: 34px;
+            font-size: 16px;
+        }
+
+        #paymentModal .payment-kicker,
+        #paymentModal .payment-subtitle {
+            margin-left: 42px;
+        }
+
+        #paymentModal .payment-subtitle {
+            font-size: 11px;
+        }
+
+        #paymentModal .payment-body {
+            padding: 14px;
+        }
+
+        #paymentModal .payment-overview {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        #paymentModal .pmt-grand-total {
+            padding: 17px;
+            border-radius: 17px;
+        }
+
+        #paymentModal .pmt-gt-value {
+            font-size: clamp(29px, 9vw, 36px);
+        }
+
+        #paymentModal .pmt-options {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 7px;
+        }
+
+        #paymentModal .pmt-option {
+            min-height: 82px;
+            padding: 10px 4px 8px;
+        }
+
+        #paymentModal .pmt-option .pmt-icon {
+            width: 32px;
+            height: 32px;
+            font-size: 16px;
+        }
+
+        #paymentModal .pmt-option .pmt-label {
+            font-size: 9px;
+        }
+
+        #paymentModal .pmt-cash-row {
+            flex-direction: column;
+        }
+
+        #paymentModal .pmt-change-display {
+            flex: 1 1 auto;
+            width: 100%;
+            min-height: 65px;
+        }
+
+        #paymentModal .payment-footer {
+            flex-direction: column-reverse;
+            gap: 8px;
+            padding: 12px 14px;
+        }
+
+        #paymentModal .payment-footer .modal-btn {
+            width: 100%;
+        }
+    }
+
+    @media (max-width: 400px) {
+        #paymentModal .pmt-options {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+
+    #reviewModal .modal-dialog {
+        width: calc(100% - 2rem);
+        max-width: 1000px;
+    }
+
+    #reviewModal .review-content {
+        max-height: calc(100vh - 2rem);
+        border: 1px solid rgba(120, 75, 35, .14);
+        border-radius: 28px;
+        overflow: hidden;
+        background: #fffdf9;
+        box-shadow: 0 28px 80px rgba(42, 27, 16, .28);
+        font-family: 'Poppins', sans-serif;
+    }
+
+    #reviewModal .review-header {
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 22px 28px 18px;
+        border: 0;
+        border-bottom: 1px solid #eee5da;
+        background:
+            radial-gradient(circle at 94% 0, rgba(201, 164, 119, .18) 0 58px, transparent 59px),
+            linear-gradient(115deg, #f8eddd, #fffaf2 62%, #fffdf9);
+    }
+
+    #reviewModal .review-heading {
+        min-width: 0;
+    }
+
+    #reviewModal .review-kicker {
+        display: block;
+        margin: 0 0 5px 50px;
+        color: #a16d3e;
+        font-size: 9px;
+        font-weight: 800;
+        letter-spacing: 1.65px;
+    }
+
+    #reviewModal .review-header .modal-title {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 0;
+        color: #3a271d;
+        font-family: 'Poppins', sans-serif;
+        font-size: 21px;
+        font-weight: 700;
+        letter-spacing: -.35px;
+    }
+
+    #reviewModal .review-header .modal-title i {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 40px;
+        height: 40px;
+        border: 1px solid #ead8c1;
+        border-radius: 14px;
+        background: linear-gradient(145deg, #fffaf0, #ead6b9);
+        box-shadow: inset 0 1px rgba(255,255,255,.9), 0 5px 12px rgba(90,55,25,.08);
+        color: #8d592f;
+        font-size: 18px;
+    }
+
+    #reviewModal .review-subtitle {
+        margin: 4px 0 0 50px;
+        color: #806c58;
+        font-size: 12px;
+    }
+
+    #reviewModal .review-header .btn-close {
+        flex: 0 0 auto;
+        width: 38px;
+        height: 38px;
+        margin: 0;
+        border: 1px solid #e8d8c3;
+        border-radius: 13px;
+        background-color: rgba(255, 253, 249, .85);
+        background-size: 11px;
+        opacity: .8;
+    }
+
+    #reviewModal .review-body {
+        padding: 22px 26px 24px;
+        background:
+            radial-gradient(circle at 0 0, rgba(233, 213, 184, .14), transparent 210px),
+            #fffdf9;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+
+    #reviewModal .review-layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1.35fr) minmax(280px, .85fr);
+        align-items: start;
+        gap: 20px;
+    }
+
+    #reviewModal .review-items-panel,
+    #reviewModal .review-details {
+        min-width: 0;
+    }
+
+    #reviewModal .review-panel-heading {
+        margin: 0 0 12px;
+        padding: 0 2px 10px;
+        border-bottom: 1px solid #eee2d1;
+    }
+
+    #reviewModal .review-panel-kicker {
+        display: block;
+        margin-bottom: 4px;
+        color: #a16d3e;
+        font-size: 9px;
+        font-weight: 800;
+        letter-spacing: 1.5px;
+    }
+
+    #reviewModal .review-panel-heading h3 {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 0;
+        color: #493627;
+        font-family: 'Poppins', sans-serif;
+        font-size: 16px;
+        font-weight: 700;
+    }
+
+    #reviewModal .review-panel-heading h3 i {
+        color: #9a6b41;
+        font-size: 17px;
+    }
+
+    #reviewModal .review-items-list {
+        display: grid;
+        gap: 12px;
+    }
+
+    #reviewModal .review-details {
+        display: grid;
+        gap: 12px;
+    }
+
+    #reviewModal .review-card {
+        margin: 0;
+        border: 1px solid #eee2d1;
+        border-radius: 18px;
+        background: linear-gradient(115deg, #fffaf1, #fffdf9 72%);
+        box-shadow: 0 5px 15px rgba(90, 55, 25, .045);
+    }
+
+    #reviewModal .review-card-body {
+        align-items: center;
+        gap: 16px;
+        padding: 16px;
+    }
+
+    #reviewModal .review-card-img {
+        width: 82px;
+        height: 82px;
+        border: 1px solid #eadfce;
+        border-radius: 14px;
+        background: radial-gradient(circle at 35% 25%, #fff8ed, #ead7bf);
+    }
+
+    #reviewModal .review-card-img svg {
+        width: 34px;
+        height: 34px;
+    }
+
+    #reviewModal .review-card-name {
+        margin-bottom: 8px;
+        color: #3a271d;
+        font-family: 'Poppins', sans-serif;
+        font-size: 18px;
+        line-height: 1.35;
+    }
+
+    #reviewModal .review-card-grid {
+        gap: 4px 12px;
+        font-size: 13px;
+    }
+
+    #reviewModal .review-card-grid .rc-label {
+        color: #806c58;
+    }
+
+    #reviewModal .review-card-footer {
+        gap: 10px;
+        padding: 11px 16px;
+        border-color: #eee5da;
+        background: linear-gradient(180deg, #fffdf9, #f8f0e5);
+        font-size: 13px;
+    }
+
+    #reviewModal .review-card-footer .rc-subtotal {
+        color: #8e592f;
+        font-size: 16px;
+    }
+
+    #reviewModal .rc-btn {
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+        background: #fffefa;
+    }
+
+    #reviewModal .review-summary-card,
+    #reviewModal .review-section-card {
+        border: 1px solid #eadfce;
+        border-radius: 18px;
+        background: rgba(255, 254, 250, .94);
+        box-shadow: 0 4px 13px rgba(90, 55, 25, .035);
+        margin: 0;
+    }
+
+    #reviewModal .review-summary-card .card-body,
+    #reviewModal .review-section-card .card-body {
+        padding: 17px 18px;
+    }
+
+    #reviewModal .rsc-header {
+        margin-bottom: 12px;
+        padding-bottom: 10px;
+        border-color: #eee2d1;
+        color: #493627;
+        font-family: 'Poppins', sans-serif;
+        font-size: 15px;
+        letter-spacing: .1px;
+    }
+
+    #reviewModal .rsc-row {
+        padding: 6px 0;
+        color: #705b48;
+        font-size: 14px;
+    }
+
+    #reviewModal .rsc-grand-total {
+        margin-top: 10px;
+        padding-top: 13px;
+        border-color: #e7d9c6;
+        color: #3a271d;
+        font-size: 17px;
+    }
+
+    #reviewModal .rsc-grand-total span:last-child {
+        color: #8e592f;
+        font-size: 22px;
+    }
+
+    #reviewModal .review-select,
+    #reviewModal .review-input {
+        min-height: 46px;
+        border-color: #e8d8c3;
+        border-radius: 11px;
+        background-color: #fffefa;
+        color: #493627;
+        font-family: 'Poppins', sans-serif;
+        font-size: 14px;
+    }
+
+    #reviewModal .review-select:focus,
+    #reviewModal .review-input:focus {
+        border-color: #b97a45;
+        box-shadow: 0 0 0 3px rgba(185, 122, 69, .12);
+    }
+
+    #reviewModal .review-apply-btn {
+        min-width: 96px;
+        border-radius: 11px;
+        background: linear-gradient(115deg, #e5c59b, #d2a779);
+        color: #493627;
+        font-family: 'Poppins', sans-serif;
+        font-size: 14px;
+        font-weight: 700;
+    }
+
+    #reviewModal .discount-hint {
+        color: #806c58;
+        font-size: 12px;
+    }
+
+    #reviewModal .cust-type-row {
+        flex-wrap: wrap;
+        gap: 10px 20px;
+    }
+
+    #reviewModal .cust-radio {
+        min-height: 38px;
+        color: #493627;
+        font-size: 14px;
+    }
+
+    #reviewModal .cust-radio input[type="radio"] {
+        width: 18px;
+        height: 18px;
+        accent-color: #9a6b41;
+    }
+
+    #reviewModal .review-footer {
+        display: flex;
+        gap: 12px;
+        padding: 15px 28px;
+        border-top: 1px solid #eee5da;
+        background: linear-gradient(180deg, #fffdf9, #f8f0e5);
+    }
+
+    #reviewModal .review-footer .modal-btn {
+        min-height: 48px;
+        padding: 11px 18px;
+        border-radius: 12px;
+        font-family: 'Poppins', sans-serif;
+        font-size: 14px;
+    }
+
+    #reviewModal .review-footer .modal-btn-primary {
+        background: linear-gradient(115deg, #e5c59b, #d2a779 48%, #bd8f60);
+        color: #493627;
+        box-shadow: 0 7px 16px rgba(120, 75, 35, .16);
+    }
+
+    #reviewModal .review-footer .modal-btn-primary:hover {
+        background: linear-gradient(115deg, #edd4af, #dfb98e 48%, #c99b6d);
+    }
+
+    #reviewModal .review-footer .modal-btn-cancel {
+        border-color: #e6d8c6;
+        background: #fffefa;
+        color: #6b513c;
+    }
+
+    @supports (height: 100dvh) {
+        #reviewModal .review-content {
+            max-height: calc(100dvh - 2rem);
+        }
+    }
+
+    @media (max-width: 800px) {
+        #reviewModal .review-layout {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        #reviewModal .review-details {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        #reviewModal .review-summary-card {
+            grid-row: span 2;
+        }
+    }
+
+    @media (max-width: 576px) {
+        #reviewModal .modal-dialog {
+            width: calc(100% - 1rem);
+            margin: .5rem auto;
+        }
+
+        #reviewModal .review-content {
+            max-height: calc(100vh - 1rem);
+            border-radius: 22px;
+        }
+
+        #reviewModal .review-header {
+            padding: 16px;
+        }
+
+        #reviewModal .review-header .modal-title {
+            gap: 8px;
+            font-size: 19px;
+        }
+
+        #reviewModal .review-header .modal-title i {
+            width: 34px;
+            height: 34px;
+            font-size: 16px;
+        }
+
+        #reviewModal .review-subtitle {
+            margin-left: 42px;
+            font-size: 11px;
+        }
+
+        #reviewModal .review-body {
+            padding: 14px 14px 16px;
+        }
+
+        #reviewModal .review-details {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        #reviewModal .review-summary-card {
+            grid-row: auto;
+        }
+
+        #reviewModal .review-panel-heading h3 {
+            font-size: 15px;
+        }
+
+        #reviewModal .review-card-body {
+            gap: 11px;
+            padding: 12px;
+        }
+
+        #reviewModal .review-card-img {
+            width: 64px;
+            height: 64px;
+        }
+
+        #reviewModal .review-card-name {
+            font-size: 16px;
+        }
+
+        #reviewModal .review-card-grid {
+            grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+            gap: 3px 8px;
+            font-size: 12px;
+        }
+
+        #reviewModal .review-card-grid .rc-value {
+            overflow-wrap: anywhere;
+        }
+
+        #reviewModal .review-card-footer {
+            justify-content: flex-start;
+            padding: 10px 12px;
+            font-size: 12px;
+        }
+
+        #reviewModal .review-card-footer .rc-actions {
+            margin-left: auto;
+        }
+
+        #reviewModal .review-summary-card .card-body,
+        #reviewModal .review-section-card .card-body {
+            padding: 15px;
+        }
+
+        #reviewModal .promo-row {
+            flex-wrap: wrap;
+        }
+
+        #reviewModal .review-apply-btn {
+            min-width: 78px;
+        }
+
+        #reviewModal .review-footer {
+            flex-direction: column-reverse;
+            gap: 8px;
+            padding: 12px 14px;
+        }
+
+        #reviewModal .review-footer .modal-btn {
+            width: 100%;
+        }
+    }
+    </style>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 <script>
@@ -2780,6 +7221,37 @@ let modalProductName = '';
 let modalProductPrice = 0;
 let modalQtyVal = 1;
 let modalEditIndex = null;
+const addonNamesById = {
+    addon_extra_shot: 'Extra Shot',
+    addon_vanilla: 'Vanilla Syrup',
+    addon_caramel: 'Caramel Sauce',
+    addon_whipped_cream: 'Whipped Cream',
+    addon_soy_milk: 'Soy Milk',
+    addon_almond_milk: 'Almond Milk'
+};
+
+function normalizeAddonSelections(addons) {
+    const quantities = new Map();
+    (Array.isArray(addons) ? addons : []).forEach(addon => {
+        const id = typeof addon === 'string' ? addon : addon && addon.id;
+        const quantity = typeof addon === 'string' ? 1 : Math.max(0, Math.min(99, parseInt(addon && addon.qty, 10) || 0));
+        if (typeof id === 'string' && quantity > 0) {
+            quantities.set(id, Math.min(99, (quantities.get(id) || 0) + quantity));
+        }
+    });
+    return Array.from(quantities, ([id, qty]) => ({ id, qty }));
+}
+
+function describeAddonSelections(addons) {
+    return normalizeAddonSelections(addons).map(addon => {
+        const name = addonNamesById[addon.id] || addon.id;
+        return addon.qty > 1 ? `${name} ×${addon.qty}` : name;
+    });
+}
+
+function countAddonSelections(addons) {
+    return normalizeAddonSelections(addons).reduce((total, addon) => total + addon.qty, 0);
+}
 
 function openCustomizationModal(id, name, price, editIndex) {
     modalProductId = id;
@@ -2798,9 +7270,8 @@ function openCustomizationModal(id, name, price, editIndex) {
     document.getElementById('temp-hot').checked = true;
     document.getElementById('sugar-50').checked = true;
     document.getElementById('ice-regular').checked = true;
-    document.querySelectorAll('#modalAddons input[type="checkbox"]').forEach(c => {
-        c.checked = false;
-        c.closest('.addon-card') && c.closest('.addon-card').classList.remove('has-check');
+    document.querySelectorAll('#modalAddons .addon-card').forEach(card => {
+        setAddonQuantity(card, 0);
     });
 
     const card = document.querySelector(`.product-card[data-id="${id}"]`);
@@ -2847,11 +7318,9 @@ function populateModalSelections(item) {
     const iceRadio = document.querySelector(`.ice-opt[value="${item.ice || 'regular'}"]`);
     if (iceRadio) iceRadio.checked = true;
 
-    document.querySelectorAll('#modalAddons input[type="checkbox"]').forEach(c => {
-        const checked = item.addons && item.addons.includes(c.id);
-        c.checked = checked;
-        const card = c.closest('.addon-card');
-        if (card) card.classList.toggle('has-check', checked);
+    const selectedAddons = new Map(normalizeAddonSelections(item.addons).map(addon => [addon.id, addon.qty]));
+    document.querySelectorAll('#modalAddons .addon-card').forEach(card => {
+        setAddonQuantity(card, selectedAddons.get(card.id) || 0);
     });
 
     document.getElementById('modalQty').textContent = item.qty || 1;
@@ -2859,11 +7328,20 @@ function populateModalSelections(item) {
     document.getElementById('modalInstructions').value = item.instructions || '';
 }
 
-function toggleAddon(el) {
-    const cb = el.querySelector('input[type="checkbox"]');
-    if (!cb) return;
-    cb.checked = !cb.checked;
-    el.classList.toggle('has-check', cb.checked);
+function setAddonQuantity(card, quantity) {
+    if (!card) return;
+    const safeQuantity = Math.max(0, Math.min(99, quantity));
+    card.dataset.quantity = safeQuantity;
+    card.classList.toggle('has-quantity', safeQuantity > 0);
+    card.querySelector('.addon-quantity-value').textContent = safeQuantity;
+    card.querySelector('.addon-quantity-control button:first-child').disabled = safeQuantity === 0;
+    card.querySelector('.addon-quantity-control button:last-child').disabled = safeQuantity === 99;
+}
+
+function changeAddonQuantity(addonId, delta) {
+    const card = document.getElementById(addonId);
+    if (!card) return;
+    setAddonQuantity(card, (parseInt(card.dataset.quantity, 10) || 0) + delta);
     updateModalTotal();
 }
 
@@ -2874,9 +7352,12 @@ function collectModalSelections() {
     const ice = document.querySelector('.ice-opt:checked');
     const addons = [];
     let addonTotal = 0;
-    document.querySelectorAll('#modalAddons input[type="checkbox"]:checked').forEach(c => {
-        addons.push(c.id);
-        addonTotal += parseFloat(c.dataset.price) || 0;
+    document.querySelectorAll('#modalAddons .addon-card').forEach(card => {
+        const quantity = parseInt(card.dataset.quantity, 10) || 0;
+        if (quantity > 0) {
+            addons.push({ id: card.id, qty: quantity });
+            addonTotal += (parseFloat(card.dataset.price) || 0) * quantity;
+        }
     });
     const sizePrice = parseFloat(size ? size.dataset.price : 0) || 0;
     return {
@@ -2903,8 +7384,9 @@ function updateModalTotal() {
     const baseTotal = modalProductPrice * modalQtyVal;
     const sizeTotal = sizePrice * modalQtyVal;
     let addonTotal = 0;
-    document.querySelectorAll('#modalAddons input[type="checkbox"]:checked').forEach(c => {
-        addonTotal += parseFloat(c.dataset.price) || 0;
+    document.querySelectorAll('#modalAddons .addon-card').forEach(card => {
+        const quantity = parseInt(card.dataset.quantity, 10) || 0;
+        addonTotal += (parseFloat(card.dataset.price) || 0) * quantity;
     });
     addonTotal *= modalQtyVal;
     const grandTotal = baseTotal + sizeTotal + addonTotal;
@@ -2994,8 +7476,7 @@ function openViewModal(index) {
     const iceLabel = { none:'No Ice', less:'Less Ice', regular:'Regular Ice', extra:'Extra Ice' };
     document.getElementById('viewIce').textContent = iceLabel[item.ice] || '—';
 
-    const addonNames = { addon_extra_shot:'Extra Shot', addon_vanilla:'Vanilla Syrup', addon_caramel:'Caramel Sauce', addon_whipped_cream:'Whipped Cream', addon_soy_milk:'Soy Milk', addon_almond_milk:'Almond Milk' };
-    const addons = (item.addons || []).map(a => addonNames[a] || a);
+    const addons = describeAddonSelections(item.addons);
     document.getElementById('viewAddons').textContent = addons.length ? addons.join(', ') : 'None';
 
     document.getElementById('viewQty').textContent = item.qty;
@@ -3053,7 +7534,7 @@ function renderCart() {
     count.textContent = totalItems;
 
     if (cart.length === 0) {
-        container.innerHTML = '<div class="cart-empty" id="cartEmpty"><i class="bi bi-cart-x"></i><p>Select products to start an order</p><small>Click on a menu item to add it</small></div>';
+        container.innerHTML = '<div class="cart-empty" id="cartEmpty"><i class="bi bi-cup-hot"></i><p>Your order is brewing</p><small>Choose a coffee to get started</small></div>';
         summary.style.display = 'none';
         checkoutBtn.disabled = true;
         return;
@@ -3070,7 +7551,8 @@ function renderCart() {
         if (item.temp) details.push(item.temp.charAt(0).toUpperCase() + item.temp.slice(1));
         if (item.sugar) details.push('Sugar: ' + item.sugar);
         if (item.ice) details.push('Ice: ' + item.ice.replace('none','No').replace('less','Less').replace('regular','Regular').replace('extra','Extra'));
-        if (item.addons && item.addons.length) details.push('+' + item.addons.length + ' add-on' + (item.addons.length > 1 ? 's' : ''));
+        const addonCount = countAddonSelections(item.addons);
+        if (addonCount) details.push('+' + addonCount + ' add-on' + (addonCount > 1 ? 's' : ''));
         html += `
             <div class="cart-item">
                 <button class="remove-btn" onclick="removeFromCart(${i})" title="Remove"><i class="bi bi-x"></i></button>
@@ -3107,8 +7589,7 @@ function updateSummary() {
 }
 
 function buildReviewCardHtml(item, i, getImgFn, sizeLbl, tempLbl, iceLbl) {
-    const addonNames = { addon_extra_shot:'Extra Shot', addon_vanilla:'Vanilla Syrup', addon_caramel:'Caramel Sauce', addon_whipped_cream:'Whipped Cream', addon_soy_milk:'Soy Milk', addon_almond_milk:'Almond Milk' };
-    const addons = (item.addons || []).map(a => addonNames[a] || a);
+    const addons = describeAddonSelections(item.addons);
     return `
         <div class="review-card">
             <div class="review-card-body">
@@ -3267,48 +7748,58 @@ function renderReviewBody() {
         : 'No discount codes are currently active.';
 
     return `
-        <div style="margin-bottom:8px;">${itemsHtml}</div>
-        <div class="card review-summary-card">
-            <div class="card-body">
-                <div class="rsc-header">Order Summary</div>
-                <div class="rsc-row"><span>Subtotal</span><span id="reviewSubtotal">₱0.00</span></div>
-                <div class="rsc-row"><span>Discount</span><span id="reviewDiscountDisplay">₱0.00</span></div>
-                <div class="rsc-row"><span>VAT</span><span id="reviewVat">₱0.00</span></div>
-                <div class="rsc-row rsc-grand-total"><span>Grand Total</span><span id="reviewGrandTotal">₱0.00</span></div>
-            </div>
-        </div>
+        <div class="review-layout">
+            <section class="review-items-panel">
+                <div class="review-panel-heading">
+                    <span class="review-panel-kicker">YOUR SELECTION</span>
+                    <h3><i class="bi bi-bag-check"></i>Items in your order</h3>
+                </div>
+                <div class="review-items-list">${itemsHtml}</div>
+            </section>
+            <aside class="review-details">
+                <div class="card review-summary-card">
+                    <div class="card-body">
+                        <div class="rsc-header">Order Summary</div>
+                        <div class="rsc-row"><span>Subtotal</span><span id="reviewSubtotal">₱0.00</span></div>
+                        <div class="rsc-row"><span>Discount</span><span id="reviewDiscountDisplay">₱0.00</span></div>
+                        <div class="rsc-row"><span>VAT</span><span id="reviewVat">₱0.00</span></div>
+                        <div class="rsc-row rsc-grand-total"><span>Grand Total</span><span id="reviewGrandTotal">₱0.00</span></div>
+                    </div>
+                </div>
 
-        <div class="card review-section-card">
-            <div class="card-body">
-                <div class="rsc-header">Discount</div>
-                <select class="review-select" id="discountType" onchange="onDiscountTypeChange()">
-                    <option value="none">None</option>
-                    <option value="senior">Senior Citizen</option>
-                    <option value="pwd">PWD</option>
-                    <option value="student">Student</option>
-                    <option value="employee">Employee</option>
-                    <option value="promo">Promo Code</option>
-                </select>
-                <div class="promo-row" id="promoCodeRow" style="display:none;">
-                    <input type="text" class="review-input" id="promoCodeInput" placeholder="Enter promo code" onkeydown="if(event.key==='Enter'){event.preventDefault();applyPromoCode();}">
-                    <button class="review-apply-btn" onclick="applyPromoCode()">Apply</button>
+                <div class="card review-section-card">
+                    <div class="card-body">
+                        <div class="rsc-header">Discount</div>
+                        <select class="review-select" id="discountType" onchange="onDiscountTypeChange()">
+                            <option value="none">None</option>
+                            <option value="senior">Senior Citizen</option>
+                            <option value="pwd">PWD</option>
+                            <option value="student">Student</option>
+                            <option value="employee">Employee</option>
+                            <option value="promo">Promo Code</option>
+                        </select>
+                        <div class="promo-row" id="promoCodeRow" style="display:none;">
+                            <input type="text" class="review-input" id="promoCodeInput" placeholder="Enter promo code" onkeydown="if(event.key==='Enter'){event.preventDefault();applyPromoCode();}">
+                            <button class="review-apply-btn" onclick="applyPromoCode()">Apply</button>
+                        </div>
+                        <div class="discount-feedback" id="discountFeedback"></div>
+                        <div class="discount-hint">${activeCodes}</div>
+                    </div>
                 </div>
-                <div class="discount-feedback" id="discountFeedback"></div>
-                <div class="discount-hint">${activeCodes}</div>
-            </div>
-        </div>
 
-        <div class="card review-section-card">
-            <div class="card-body">
-                <div class="rsc-header">Customer Information</div>
-                <div class="cust-type-row">
-                    <label class="cust-radio"><input type="radio" name="custType" value="walkin" checked onchange="onCustTypeChange()"> Walk-in Customer</label>
-                    <label class="cust-radio"><input type="radio" name="custType" value="registered" onchange="onCustTypeChange()"> Registered Customer</label>
+                <div class="card review-section-card">
+                    <div class="card-body">
+                        <div class="rsc-header">Customer Information</div>
+                        <div class="cust-type-row">
+                            <label class="cust-radio"><input type="radio" name="custType" value="walkin" checked onchange="onCustTypeChange()"> Walk-in Customer</label>
+                            <label class="cust-radio"><input type="radio" name="custType" value="registered" onchange="onCustTypeChange()"> Registered Customer</label>
+                        </div>
+                        <div class="promo-row" id="customerSearchRow" style="display:none;">
+                            <input type="text" class="review-input" id="customerSearchInput" placeholder="Search by name, email, or phone">
+                        </div>
+                    </div>
                 </div>
-                <div class="promo-row" id="customerSearchRow" style="display:none;">
-                    <input type="text" class="review-input" id="customerSearchInput" placeholder="Search by name, email, or phone">
-                </div>
-            </div>
+            </aside>
         </div>`;
 }
 
@@ -3415,7 +7906,7 @@ document.getElementById('processPaymentBtn').addEventListener('click', function(
         sugar: item.sugar,
         ice: item.ice,
         instructions: item.instructions,
-        addon_ids: item.addons || []
+        addon_ids: normalizeAddonSelections(item.addons)
     }));
 
     fetch('pos.php?action=save_order', {
@@ -3459,7 +7950,7 @@ document.getElementById('processPaymentBtn').addEventListener('click', function(
     })
     .finally(() => {
         btn.disabled = false;
-        btn.innerHTML = '<i class="bi bi-check2-circle me-2"></i>Process Payment';
+        btn.innerHTML = '<i class="bi bi-check2-circle me-2"></i>Complete Payment';
     });
 });
 
@@ -3668,6 +8159,334 @@ function toggleHistCollapse(card) {
 <script>
 window.__POS_POUR_ITEMS__ = <?php echo json_encode($posPourProducts, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
 </script>
-<script src="<?= BASE_URL ?>/assets/pos-ui/pos-pour.js" defer></script>
+<script src="<?= BASE_URL ?>/assets/pos-ui/pos-pour.js?v=<?= filemtime(__DIR__ . '/../../assets/pos-ui/pos-pour.js') ?>" defer></script>
+<script>
+window.addEventListener('load', function () {
+    const picker = document.getElementById('pos-pour-root');
+    if (!picker) return;
+    let pastryExitTimer = null;
+
+    const muffinArtwork = `
+        <svg class="pos-pastry-illustration pos-muffin-illustration" viewBox="0 0 360 400" role="img" aria-label="Animated blueberry muffin in a paper baking cup">
+            <defs>
+                <linearGradient id="posMuffinTop" x1="0" y1="0" x2="0.8" y2="1">
+                    <stop offset="0" stop-color="#f6c982"/>
+                    <stop offset="0.58" stop-color="#d99145"/>
+                    <stop offset="1" stop-color="#a95c2d"/>
+                </linearGradient>
+                <linearGradient id="posMuffinWrapper" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0" stop-color="#fff0d2"/>
+                    <stop offset="0.52" stop-color="#d9b786"/>
+                    <stop offset="1" stop-color="#b88757"/>
+                </linearGradient>
+                <radialGradient id="posBlueberry">
+                    <stop offset="0" stop-color="#9b8bd0"/>
+                    <stop offset="0.45" stop-color="#51477e"/>
+                    <stop offset="1" stop-color="#292443"/>
+                </radialGradient>
+                <filter id="posMuffinShadow" x="-30%" y="-30%" width="160%" height="180%">
+                    <feGaussianBlur stdDeviation="11"/>
+                </filter>
+            </defs>
+            <ellipse cx="180" cy="344" rx="102" ry="17" fill="#62452e" opacity=".19" filter="url(#posMuffinShadow)"/>
+            <g class="pos-muffin-cupcake">
+                <path d="M92 204 Q180 224 268 204 L244 330 Q180 354 116 330 Z" fill="url(#posMuffinWrapper)" stroke="#aa8056" stroke-width="3"/>
+                <path d="M111 220 L126 333 M140 224 L149 342 M169 226 L173 346 M198 224 L198 346 M226 220 L220 338 M249 214 L236 332" fill="none" stroke="#fff1d7" stroke-width="7" opacity=".7"/>
+                <path d="M92 204 Q180 224 268 204 L263 229 Q180 246 97 229 Z" fill="#f3d9ae" stroke="#aa8056" stroke-width="3"/>
+                <path d="M76 211 C66 193 75 172 91 160 C82 139 96 117 117 111 C121 84 145 70 169 78 C185 55 215 64 222 84 C248 77 270 95 268 119 C292 130 297 157 281 175 C289 195 275 211 256 216 C211 229 126 228 91 217 Z" fill="url(#posMuffinTop)" stroke="#a95f32" stroke-width="4"/>
+                <path d="M93 177 C112 160 128 166 138 180 C149 193 166 190 176 172 C188 151 204 151 216 168 C228 186 247 184 266 165" fill="none" stroke="#ffe0a2" stroke-width="9" stroke-linecap="round" opacity=".75"/>
+                <g fill="#85502f" opacity=".42">
+                    <circle cx="117" cy="133" r="3"/><circle cx="148" cy="105" r="2.5"/><circle cx="198" cy="96" r="3"/>
+                    <circle cx="244" cy="132" r="2.5"/><circle cx="106" cy="190" r="2.5"/><circle cx="235" cy="196" r="3"/>
+                    <circle cx="160" cy="213" r="2.5"/><circle cx="203" cy="124" r="2"/>
+                </g>
+                <g fill="url(#posBlueberry)" stroke="#30274c" stroke-width="2">
+                    <circle cx="111" cy="169" r="12"/><circle cx="150" cy="137" r="13"/><circle cx="193" cy="177" r="14"/>
+                    <circle cx="237" cy="151" r="12"/><circle cx="151" cy="201" r="10"/><circle cx="258" cy="184" r="10"/>
+                </g>
+                <g fill="#c7b9f1" opacity=".65">
+                    <circle cx="107" cy="165" r="3"/><circle cx="146" cy="133" r="3.5"/><circle cx="189" cy="173" r="4"/>
+                    <circle cx="233" cy="147" r="3"/><circle cx="147" cy="198" r="2.5"/>
+                </g>
+            </g>
+            <g class="pos-muffin-berry-drop pos-muffin-berry-drop-delay-1" fill="url(#posBlueberry)" stroke="#30274c" stroke-width="2">
+                <circle cx="122" cy="66" r="10"/><path d="M118 56 Q122 51 126 56" fill="none" stroke="#d7ccad" stroke-width="2"/>
+            </g>
+            <g class="pos-muffin-berry-drop pos-muffin-berry-drop-delay-2" fill="url(#posBlueberry)" stroke="#30274c" stroke-width="2">
+                <circle cx="210" cy="43" r="9"/><path d="M207 34 Q210 30 214 34" fill="none" stroke="#d7ccad" stroke-width="2"/>
+            </g>
+            <g class="pos-muffin-berry-drop" fill="url(#posBlueberry)" stroke="#30274c" stroke-width="2">
+                <circle cx="268" cy="82" r="8"/><path d="M265 74 Q268 70 271 74" fill="none" stroke="#d7ccad" stroke-width="2"/>
+            </g>
+        </svg>`;
+
+    const cookiesArtwork = `
+        <svg class="pos-pastry-illustration pos-cookies-illustration" viewBox="0 0 360 400" role="img" aria-label="Animated golden chocolate chip cookies">
+            <defs>
+                <radialGradient id="posCookieDough" cx=".28" cy=".2" r=".82">
+                    <stop offset="0" stop-color="#ffe5aa"/>
+                    <stop offset=".52" stop-color="#eab76b"/>
+                    <stop offset=".86" stop-color="#cf8744"/>
+                    <stop offset="1" stop-color="#a65c31"/>
+                </radialGradient>
+                <linearGradient id="posCookieEdge" x1=".16" y1="0" x2=".88" y2="1">
+                    <stop stop-color="#d68c49"/>
+                    <stop offset=".52" stop-color="#f0bd72"/>
+                    <stop offset="1" stop-color="#a9562e"/>
+                </linearGradient>
+                <radialGradient id="posCookieChocolate" cx=".3" cy=".22" r=".82">
+                    <stop stop-color="#634033"/>
+                    <stop offset=".55" stop-color="#3c2923"/>
+                    <stop offset="1" stop-color="#241b19"/>
+                </radialGradient>
+                <filter id="posCookieShadow" x="-30%" y="-30%" width="160%" height="180%">
+                    <feGaussianBlur stdDeviation="10"/>
+                </filter>
+            </defs>
+            <ellipse cx="180" cy="320" rx="105" ry="16" fill="#62452e" opacity=".2" filter="url(#posCookieShadow)"/>
+            <g class="pos-cookie-body">
+                <path d="M180 79c15-2 26 9 39 11 14 2 28-5 40 4 12 9 10 24 19 34 9 10 25 14 29 28 4 14-7 26-6 39 1 14 13 27 9 41-4 14-20 20-26 32-6 12-3 28-14 37-11 9-26 5-40 10-13 5-23 18-38 17-15-1-24-14-38-17-14-3-29 5-41-3-12-8-12-24-21-35-9-10-25-14-28-28-3-14 8-26 8-40 0-14-11-28-5-41 6-13 22-17 30-28 8-11 8-27 21-34 13-7 27 1 41-2 13-3 18-22 40-25Z" fill="url(#posCookieDough)" stroke="#9e552d" stroke-width="5"/>
+                <path d="M92 159c15-36 45-61 80-67M225 91c26 7 47 24 60 48M84 195c3-10 7-20 12-28" fill="none" stroke="#fff0ca" stroke-linecap="round" stroke-width="11" opacity=".55"/>
+                <g fill="#a96334" opacity=".3">
+                    <ellipse cx="130" cy="127" rx="9" ry="4" transform="rotate(-31 130 127)"/>
+                    <ellipse cx="237" cy="130" rx="8" ry="4" transform="rotate(25 237 130)"/>
+                    <ellipse cx="115" cy="246" rx="10" ry="4" transform="rotate(-48 115 246)"/>
+                    <ellipse cx="235" cy="263" rx="9" ry="4" transform="rotate(-22 235 263)"/>
+                    <circle cx="185" cy="101" r="2"/><circle cx="278" cy="190" r="2"/>
+                    <circle cx="169" cy="282" r="2"/><circle cx="91" cy="214" r="2"/>
+                </g>
+                <g fill="url(#posCookieChocolate)" stroke="#744932" stroke-width="1.5">
+                    <path d="M125 151c5-7 14-8 20-3l4 4c5 6 3 14-2 19-6 5-15 4-20-2l-3-4c-4-4-3-10 1-14Z"/>
+                    <path d="M195 126c5-7 14-8 20-3l4 4c5 6 3 14-2 19-6 5-15 4-20-2l-3-4c-4-4-3-10 1-14Z"/>
+                    <path d="M251 171c5-7 14-8 20-3l4 4c5 6 3 14-2 19-6 5-15 4-20-2l-3-4c-4-4-3-10 1-14Z"/>
+                    <path d="M159 198c5-7 14-8 20-3l4 4c5 6 3 14-2 19-6 5-15 4-20-2l-3-4c-4-4-3-10 1-14Z"/>
+                    <path d="M105 211c4-6 12-7 17-2l4 4c4 5 3 12-2 16-5 5-12 4-17-1l-3-3c-4-4-3-10 1-14Z"/>
+                    <path d="M215 232c5-7 14-8 20-3l4 4c5 6 3 14-2 19-6 5-15 4-20-2l-3-4c-4-4-3-10 1-14Z"/>
+                    <path d="M145 260c4-6 12-7 17-2l4 4c4 5 3 12-2 16-5 5-12 4-17-1l-3-3c-4-4-3-10 1-14Z"/>
+                    <path d="M190 174c3-5 9-6 13-2l3 3c4 4 3 9-1 13-4 3-9 3-13-1l-2-3c-3-3-3-7 0-10Z"/>
+                </g>
+                <g class="pos-cookie-chip-shine" fill="#c18a61" opacity=".5">
+                    <ellipse cx="128" cy="153" rx="4" ry="2" transform="rotate(-35 128 153)"/>
+                    <ellipse cx="198" cy="128" rx="4" ry="2" transform="rotate(-35 198 128)"/>
+                    <ellipse cx="254" cy="173" rx="4" ry="2" transform="rotate(-35 254 173)"/>
+                    <ellipse cx="162" cy="200" rx="4" ry="2" transform="rotate(-35 162 200)"/>
+                    <ellipse cx="218" cy="234" rx="4" ry="2" transform="rotate(-35 218 234)"/>
+                </g>
+                <path d="M83 205c1 43 26 79 63 94" fill="none" stroke="#fff0ca" stroke-linecap="round" stroke-width="7" opacity=".35"/>
+            </g>
+            <g class="pos-cookie-crumb-drop pos-cookie-crumb-delay-1" fill="#e9b86e">
+                <circle cx="110" cy="66" r="5"/><path d="m105 61 5-7 4 7-4 4z" fill="#d28a48"/>
+            </g>
+            <g class="pos-cookie-crumb-drop pos-cookie-crumb-delay-2" fill="#e9b86e">
+                <circle cx="233" cy="57" r="4"/><path d="m229 53 5-6 3 7-4 3z" fill="#d28a48"/>
+            </g>
+            <g class="pos-cookie-crumb-drop" fill="#e9b86e">
+                <circle cx="278" cy="91" r="4"/><path d="m274 87 5-6 3 7-4 3z" fill="#d28a48"/>
+            </g>
+        </svg>`;
+
+    const cheesecakeArtwork = `
+        <svg class="pos-pastry-illustration pos-cheesecake-illustration" viewBox="0 0 360 400" role="img" aria-label="Animated slice of strawberry cheesecake">
+            <defs>
+                <linearGradient id="posCheesecakeFilling" x1="86" y1="150" x2="263" y2="310" gradientUnits="userSpaceOnUse">
+                    <stop stop-color="#fff5d8"/>
+                    <stop offset=".52" stop-color="#f0d7a2"/>
+                    <stop offset="1" stop-color="#d8b576"/>
+                </linearGradient>
+                <linearGradient id="posCheesecakeCrust" x1="95" y1="260" x2="270" y2="330" gradientUnits="userSpaceOnUse">
+                    <stop stop-color="#a86639"/>
+                    <stop offset=".48" stop-color="#e0a45f"/>
+                    <stop offset="1" stop-color="#94532f"/>
+                </linearGradient>
+                <linearGradient id="posCheesecakeSauce" x1="168" y1="86" x2="229" y2="171" gradientUnits="userSpaceOnUse">
+                    <stop stop-color="#f46a59"/>
+                    <stop offset="1" stop-color="#a92734"/>
+                </linearGradient>
+                <filter id="posCheesecakeShadow" x="-30%" y="-30%" width="160%" height="180%">
+                    <feGaussianBlur stdDeviation="10"/>
+                </filter>
+            </defs>
+            <ellipse cx="180" cy="337" rx="102" ry="15" fill="#62452e" opacity=".19" filter="url(#posCheesecakeShadow)"/>
+            <g class="pos-cheesecake-body" stroke-linejoin="round">
+                <path d="m75 196 172-68 44 131-176 71L75 196Z" fill="url(#posCheesecakeFilling)" stroke="#a87b4e" stroke-width="4"/>
+                <path d="m75 196 172-68 44 24-174 70-42-26Z" fill="#fff5dd" stroke="#a87b4e" stroke-width="4"/>
+                <path d="m115 306 176-71v31l-176 72v-32Z" fill="url(#posCheesecakeCrust)" stroke="#915732" stroke-width="4"/>
+                <path d="m76 198 41 25-2 82-39-107Z" fill="#e2c48e" opacity=".62"/>
+                <path d="M99 193c29-9 58-22 87-33 21-9 41-17 59-22" fill="none" stroke="#fffdf3" stroke-linecap="round" stroke-width="9" opacity=".82"/>
+                <path d="m127 248 4 25m29-37 4 24m29-36 4 23m29-35 4 24m28-35 4 23" fill="none" stroke="#c49b63" stroke-linecap="round" stroke-width="3" opacity=".42"/>
+                <path d="m130 320 24 8m20-26 24 9m18-27 24 8m19-27 24 8" fill="none" stroke="#f1bf79" stroke-linecap="round" stroke-width="3" opacity=".78"/>
+                <path d="M157 164c8-17 18-31 31-37 12-6 24-3 30 7 6 9 5 20-1 33l-9 18-50 20c-11-10-11-26-1-41Z" fill="url(#posCheesecakeSauce)" stroke="#942d36" stroke-width="3"/>
+                <path d="M172 158c8-14 17-22 27-22 8 0 13 6 13 14 0 9-6 19-14 28l-28 11c-5-9-4-20 2-31Z" fill="#fa8064"/>
+                <path d="M190 136c-7-8-7-16-1-20 6 1 10 5 12 12 4-7 10-10 17-8 0 9-6 15-17 19" fill="#66824b" stroke="#4d693d" stroke-width="3"/>
+                <path class="pos-cheesecake-glaze" d="M110 188c28-9 56-21 81-31" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="4" opacity=".52"/>
+                <circle cx="185" cy="163" r="3" fill="#ffe2a3"/>
+                <circle cx="208" cy="154" r="2.5" fill="#ffe2a3"/>
+                <circle cx="197" cy="175" r="2" fill="#ffe2a3"/>
+            </g>
+        </svg>`;
+
+    const getSelectedProductName = function () {
+        const selectedName = picker.querySelector('.pos-pour-actions-name')?.textContent?.trim();
+        if (selectedName) return selectedName;
+
+        const selectedProduct = picker.querySelector('[role="radio"][aria-checked="true"]');
+        return selectedProduct?.textContent?.trim() ?? '';
+    };
+
+    const getSelectedPastryType = function () {
+        const selectedName = getSelectedProductName();
+        if (/blueberry[\s_-]*muffin/i.test(selectedName)) return 'muffin';
+        if (/\bcookies\b/i.test(selectedName) && !/cookies\s*&\s*cream/i.test(selectedName)) return 'cookies';
+        if (/\bcheesecake\b/i.test(selectedName)) return 'cheesecake';
+        return null;
+    };
+
+    const artworkByPastry = {
+        muffin: muffinArtwork,
+        cookies: cookiesArtwork,
+        cheesecake: cheesecakeArtwork
+    };
+
+    const updatePastryArtwork = function () {
+        const preview = picker.querySelector('[class*="aspect-"]');
+        if (!preview) return;
+
+        const selectedPastry = getSelectedPastryType();
+        let artwork = preview.querySelector('.pos-pastry-illustration');
+
+        if (artwork?.dataset.pastry === selectedPastry) {
+            window.clearTimeout(pastryExitTimer);
+            pastryExitTimer = null;
+            artwork.classList.remove('pos-pastry-exiting');
+            preview.classList.add('pos-pour-pastry-scene');
+            return;
+        }
+
+        if (artwork) {
+            if (!artwork.classList.contains('pos-pastry-exiting')) {
+                artwork.classList.add('pos-pastry-exiting');
+                window.clearTimeout(pastryExitTimer);
+                pastryExitTimer = window.setTimeout(function () {
+                    if (artwork.isConnected) artwork.remove();
+                    const latestPastry = getSelectedPastryType();
+                    if (latestPastry) {
+                        preview.insertAdjacentHTML('beforeend', artworkByPastry[latestPastry]);
+                        const nextArtwork = preview.querySelector('.pos-pastry-illustration');
+                        if (nextArtwork) nextArtwork.dataset.pastry = latestPastry;
+                        preview.classList.add('pos-pour-pastry-scene');
+                    } else {
+                        preview.classList.remove('pos-pour-pastry-scene');
+                    }
+                    pastryExitTimer = null;
+                }, 650);
+            }
+            return;
+        }
+
+        if (selectedPastry) {
+            preview.insertAdjacentHTML('beforeend', artworkByPastry[selectedPastry]);
+            artwork = preview.querySelector('.pos-pastry-illustration');
+            if (artwork) artwork.dataset.pastry = selectedPastry;
+            preview.classList.add('pos-pour-pastry-scene');
+        } else {
+            preview.classList.remove('pos-pour-pastry-scene');
+        }
+    };
+
+    updatePastryArtwork();
+    new MutationObserver(updatePastryArtwork).observe(picker, {
+        attributes: true,
+        attributeFilter: ['aria-checked'],
+        childList: true,
+        characterData: true,
+        subtree: true
+    });
+
+    const iceArtwork = `
+        <svg class="pos-ice-illustration" viewBox="0 0 360 400" role="img" aria-label="Ice cubes dropping into an iced Americano">
+            <defs>
+                <linearGradient id="posIceFront" x1="0" y1="0" x2="1" y2="1">
+                    <stop stop-color="#f6ffff" stop-opacity=".94"/>
+                    <stop offset="1" stop-color="#a9d8e6" stop-opacity=".82"/>
+                </linearGradient>
+                <linearGradient id="posIceSide" x1="0" y1="0" x2="1" y2="1">
+                    <stop stop-color="#d8f5fb" stop-opacity=".9"/>
+                    <stop offset="1" stop-color="#79b8cb" stop-opacity=".84"/>
+                </linearGradient>
+            </defs>
+            <g transform="translate(155 166)">
+                <g class="pos-ice-cube">
+                <path d="m-13-10 8-7 18 2 6 8-3 15-9 7-18-3-6-8 4-14Z" fill="url(#posIceFront)" stroke="#fff" stroke-opacity=".92" stroke-width="2"/>
+                <path d="m-13-10 8-7 2 12-10 13-4-8 4-17Z" fill="#eafbff" fill-opacity=".72"/>
+                <path d="m-3-5 8-9 9 7-9 9-9-7Z" fill="url(#posIceSide)" fill-opacity=".86"/>
+                <path d="m-9 8 10-13 9 7-2 12-18-3Z" fill="#fff" fill-opacity=".4"/>
+                </g>
+            </g>
+            <g transform="translate(180 157) rotate(9)">
+                <g class="pos-ice-cube pos-ice-cube-delay-1">
+                <path d="m-13-10 8-7 18 2 6 8-3 15-9 7-18-3-6-8 4-14Z" fill="url(#posIceFront)" stroke="#fff" stroke-opacity=".92" stroke-width="2"/>
+                <path d="m-13-10 8-7 2 12-10 13-4-8 4-17Z" fill="#eafbff" fill-opacity=".72"/>
+                <path d="m-3-5 8-9 9 7-9 9-9-7Z" fill="url(#posIceSide)" fill-opacity=".86"/>
+                <path d="m-9 8 10-13 9 7-2 12-18-3Z" fill="#fff" fill-opacity=".4"/>
+                </g>
+            </g>
+            <g transform="translate(205 168) rotate(-8)">
+                <g class="pos-ice-cube pos-ice-cube-delay-2">
+                <path d="m-13-10 8-7 18 2 6 8-3 15-9 7-18-3-6-8 4-14Z" fill="url(#posIceFront)" stroke="#fff" stroke-opacity=".92" stroke-width="2"/>
+                <path d="m-13-10 8-7 2 12-10 13-4-8 4-17Z" fill="#eafbff" fill-opacity=".72"/>
+                <path d="m-3-5 8-9 9 7-9 9-9-7Z" fill="url(#posIceSide)" fill-opacity=".86"/>
+                <path d="m-9 8 10-13 9 7-2 12-18-3Z" fill="#fff" fill-opacity=".4"/>
+                </g>
+            </g>
+        </svg>`;
+
+    let activeIceProduct = false;
+    let activeIceProductName = null;
+    let iceDropTimer = null;
+
+    const updateIceAnimation = function () {
+        const selectedName = getSelectedProductName();
+        const isIcedDrink = /^(iced\s+americano|iced\s+tea)$/i.test(selectedName);
+        const preview = picker.querySelector('[class*="aspect-"]');
+
+        if (!isIcedDrink || !preview || activeIceProductName !== selectedName) {
+            if (activeIceProduct) {
+                window.clearTimeout(iceDropTimer);
+                iceDropTimer = null;
+                activeIceProduct = false;
+                preview?.querySelector('.pos-ice-illustration')?.remove();
+            }
+            activeIceProductName = isIcedDrink && preview ? selectedName : null;
+        }
+
+        if (!isIcedDrink || !preview) {
+            return;
+        }
+
+        if (activeIceProduct) return;
+
+        activeIceProduct = true;
+        iceDropTimer = window.setTimeout(function () {
+            if (
+                /^(iced\s+americano|iced\s+tea)$/i.test(getSelectedProductName()) &&
+                getSelectedProductName() === activeIceProductName &&
+                !preview.querySelector('.pos-ice-illustration')
+            ) {
+                preview.insertAdjacentHTML('beforeend', iceArtwork);
+            }
+            iceDropTimer = null;
+        }, 4000);
+    };
+
+    updateIceAnimation();
+    new MutationObserver(updateIceAnimation).observe(picker, {
+        attributes: true,
+        attributeFilter: ['aria-checked'],
+        childList: true,
+        characterData: true,
+        subtree: true
+    });
+});
+</script>
 
 <?php require_once __DIR__ . '/../../includes/footer.php'; ?>
