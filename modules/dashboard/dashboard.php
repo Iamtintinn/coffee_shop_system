@@ -52,6 +52,7 @@ $stmt = $pdo->prepare("
     SELECT t.transaction_id, t.amount, t.payment_method, t.created_at, o.order_id, o.customer_name
     FROM transactions t
     JOIN orders o ON o.order_id = t.order_id
+    WHERE t.payment_status = 'paid'
     ORDER BY t.created_at DESC
     LIMIT 8
 ");
@@ -221,7 +222,7 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                                 <td><strong>#<?= $t['order_id'] ?></strong></td>
                                 <td><?= htmlspecialchars($t['customer_name']) ?></td>
                                 <td><strong>₱<?= number_format($t['amount'], 2) ?></strong></td>
-                                <td><span class="badge badge-<?= $t['payment_method'] ?>"><?= ucfirst($t['payment_method']) ?></span></td>
+                                <td><span class="badge badge-<?= htmlspecialchars(match (strtolower((string) $t['payment_method'])) { 'qrph' => 'gcash', default => (string) $t['payment_method'] }, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars(match (strtolower((string) $t['payment_method'])) { 'qrph' => 'QRPh', 'gcash' => 'GCash', 'maya' => 'Maya', default => ucfirst((string) $t['payment_method']) }, ENT_QUOTES, 'UTF-8') ?></span></td>
                                 <td class="text-muted"><?= date('h:i A', strtotime($t['created_at'])) ?></td>
                             </tr>
                         <?php endforeach; ?>

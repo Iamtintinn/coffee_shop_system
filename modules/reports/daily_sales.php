@@ -140,6 +140,7 @@ function buildSalesWhere(array $range, array $options = []): array
     $where = [
         "o.status <> 'cancelled'",
         't.amount > 0',
+        "t.payment_status = 'paid'",
         't.created_at >= ?',
         't.created_at <= ?',
     ];
@@ -282,7 +283,7 @@ function fetchPaymentBreakdown(PDO $pdo, array $range, array $options = []): arr
 
         if ($method === 'cash') {
             $bucket = 'cash';
-        } elseif (in_array($method, ['gcash', 'maya', 'ewallet'], true)) {
+        } elseif (in_array($method, ['gcash', 'qrph', 'maya', 'ewallet'], true)) {
             $bucket = 'ewallet';
         } elseif (in_array($method, ['card', 'credit_card', 'debit_card'], true)) {
             $bucket = 'card';
@@ -428,6 +429,7 @@ function paymentLabel(string $method): string
         'credit_card' => 'Credit Card',
         'debit_card' => 'Debit Card',
         'gcash' => 'GCash',
+        'qrph' => 'QRPh',
         'maya' => 'Maya',
         'ewallet' => 'E-Wallet',
     ];
@@ -443,6 +445,7 @@ function paymentBadgeClass(string $method): string
         'credit_card' => 'badge-card',
         'debit_card' => 'badge-card',
         'gcash' => 'badge-gcash',
+        'qrph' => 'badge-gcash',
         'maya' => 'badge-maya',
     ];
 
@@ -507,7 +510,7 @@ $comparisonLabel = $range['days'] === 1 ? 'vs previous day' : 'vs previous perio
 
 $search = reportRequestString($_GET, 'q');
 $paymentFilter = reportRequestString($_GET, 'payment');
-if (!in_array($paymentFilter, ['cash', 'card', 'gcash', 'maya'], true)) {
+if (!in_array($paymentFilter, ['cash', 'card', 'gcash', 'qrph', 'maya'], true)) {
     $paymentFilter = '';
 }
 
@@ -809,7 +812,7 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                 <label for="payment">Payment Method</label>
                 <select id="payment" name="payment">
                     <option value="">All Methods</option>
-                    <?php foreach (['cash' => 'Cash', 'card' => 'Card', 'gcash' => 'GCash', 'maya' => 'Maya'] as $value => $label): ?>
+                    <?php foreach (['cash' => 'Cash', 'card' => 'Card', 'gcash' => 'GCash (legacy)', 'qrph' => 'QRPh', 'maya' => 'Maya'] as $value => $label): ?>
                         <option value="<?= htmlspecialchars($value) ?>" <?= $paymentFilter === $value ? 'selected' : '' ?>><?= htmlspecialchars($label) ?></option>
                     <?php endforeach; ?>
                 </select>

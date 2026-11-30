@@ -15,11 +15,12 @@ if (!$orderId) {
 $stmt = $pdo->prepare("
     SELECT o.*, u.full_name AS cashier_name,
            t.receipt_number, t.payment_method, t.cash_received, t.change_due,
-           t.discount_type, t.discount_amount, t.amount
+           t.discount_type, t.discount_amount, t.amount, t.payment_status
     FROM orders o
     LEFT JOIN users u ON o.user_id = u.user_id
     LEFT JOIN transactions t ON o.order_id = t.order_id
     WHERE o.order_id = ?
+      AND (t.transaction_id IS NULL OR t.payment_status = 'paid')
 ");
 $stmt->execute([$orderId]);
 $order = $stmt->fetch();
@@ -73,7 +74,14 @@ $grandTotal = number_format($grandTotalAmount, 2);
 $subtotal = number_format($subtotalAmount, 2);
 $cashReceived = $order['cash_received'] ? number_format((float)$order['cash_received'], 2) : '—';
 $changeDue = $order['change_due'] ? number_format((float)$order['change_due'], 2) : '—';
-$pmtMethod = $order['payment_method'] ? ucfirst($order['payment_method']) : 'Cash';
+$pmtMethod = match (strtolower((string) ($order['payment_method'] ?? 'cash'))) {
+    'qrph' => 'QRPh',
+    'gcash' => 'GCash',
+    'maya' => 'Maya',
+    'cash' => 'Cash',
+    'card' => 'Card',
+    default => ucfirst((string) $order['payment_method']),
+};
 $receiptNum = $order['receipt_number'] ?? '—';
 $dt = date('M d, Y h:i A', strtotime($order['created_at'] ?? 'now'));
 $customer = $order['customer_name'] ?: 'Walk-in';
@@ -225,7 +233,7 @@ body {
 }
 </style>
 </head>
-<body onload="window.print()">
+<body>
 
 <div class="header">
     <div class="logo">☕</div>

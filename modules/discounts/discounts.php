@@ -191,8 +191,9 @@ if ($requestMethod === 'POST' && $action === 'delete_discount') {
             SELECT d.name,
                    (
                        SELECT COUNT(*) FROM transactions t
-                       WHERE UPPER(t.discount_type) = d.code
-                          OR UPPER(t.discount_type) = CONCAT('PROMO:', d.code)
+                       WHERE t.payment_status = 'paid'
+                         AND (UPPER(t.discount_type) = d.code
+                          OR UPPER(t.discount_type) = CONCAT('PROMO:', d.code))
                    ) AS usage_count
             FROM discounts d
             WHERE d.discount_id = ?
@@ -394,8 +395,9 @@ $discountSql = "
     SELECT d.*,
            (
                SELECT COUNT(*) FROM transactions t
-               WHERE UPPER(t.discount_type) = d.code
-                  OR UPPER(t.discount_type) = CONCAT('PROMO:', d.code)
+               WHERE t.payment_status = 'paid'
+                 AND (UPPER(t.discount_type) = d.code
+                  OR UPPER(t.discount_type) = CONCAT('PROMO:', d.code))
            ) AS usage_count
     FROM discounts d
     WHERE 1 = 1

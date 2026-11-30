@@ -17,7 +17,8 @@ $orderStatusOptions = [
 $paymentOptions = [
     'cash' => 'Cash',
     'card' => 'Card',
-    'gcash' => 'GCash',
+    'gcash' => 'GCash (legacy)',
+    'qrph' => 'QRPh',
     'maya' => 'Maya',
 ];
 
@@ -154,11 +155,13 @@ try {
         INNER JOIN orders o ON o.order_id = t.order_id
         WHERE o.status <> 'cancelled'
           AND t.amount > 0
+          AND t.payment_status = 'paid'
           AND t.transaction_id = (
               SELECT MAX(t2.transaction_id)
               FROM transactions t2
               WHERE t2.order_id = t.order_id
                 AND t2.amount > 0
+                AND t2.payment_status = 'paid'
           )
     ")->fetchColumn();
 } catch (Throwable $e) {
@@ -222,6 +225,7 @@ try {
                 SELECT order_id, MAX(transaction_id) AS transaction_id
                 FROM transactions
                 WHERE amount > 0
+                  AND payment_status = 'paid'
                 GROUP BY order_id
             ) latest ON latest.transaction_id = t1.transaction_id
         ) t ON t.order_id = o.order_id

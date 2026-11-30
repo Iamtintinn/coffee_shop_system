@@ -189,7 +189,9 @@ CREATE TABLE transactions (
     transaction_id INT           AUTO_INCREMENT PRIMARY KEY,
     order_id       INT           NOT NULL,
     amount         DECIMAL(10,2) NOT NULL,
-    payment_method ENUM('cash', 'card', 'gcash', 'maya') NOT NULL DEFAULT 'cash',
+    payment_method ENUM('cash', 'card', 'gcash', 'qrph', 'maya') NOT NULL DEFAULT 'cash',
+    payment_status ENUM('pending', 'paid', 'failed') NOT NULL DEFAULT 'paid',
+    maya_return_token_hash CHAR(64) DEFAULT NULL,
     created_at     TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (order_id) REFERENCES orders(order_id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

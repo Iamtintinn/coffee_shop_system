@@ -17,6 +17,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['action']) && $_GET['act
             LEFT JOIN users u ON o.user_id = u.user_id
             LEFT JOIN transactions t ON o.order_id = t.order_id
             WHERE o.status IN ('pending', 'preparing', 'ready')
+              AND (t.transaction_id IS NULL OR t.payment_status = 'paid')
             ORDER BY o.created_at ASC
         ");
         $orders = $stmt->fetchAll();
@@ -53,6 +54,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         if (!$orderId || !in_array($status, $allowed)) {
             throw new Exception('Invalid parameters');
         }
+        $paymentCheck = $pdo->prepare("
+            SELECT 1
+            FROM transactions
+            WHERE order_id = ? AND payment_method = 'maya' AND payment_status <> 'paid'
+            LIMIT 1
+        ");
+        $paymentCheck->execute([$orderId]);
+        if ($paymentCheck->fetchColumn()) {
+            throw new Exception('Maya payment must be completed before preparing this order.');
+        }
         $stmt = $pdo->prepare("UPDATE orders SET status = ? WHERE order_id = ?");
         $stmt->execute([$status, $orderId]);
         echo json_encode(['success' => true]);
@@ -73,6 +84,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['action']) && $_GET['act
             LEFT JOIN users u ON o.user_id = u.user_id
             LEFT JOIN transactions t ON o.order_id = t.order_id
             WHERE o.status = 'completed'
+              AND (t.transaction_id IS NULL OR t.payment_status = 'paid')
             ORDER BY o.created_at DESC
             LIMIT 100
         ");
@@ -680,7 +692,9 @@ function renderOrderHistory(orders) {
         const items = o.items || [];
         const grandTotal = parseFloat(o.total_amount || 0).toFixed(2);
         const dt = o.created_at || '';
-        const pmt = o.payment_method ? o.payment_method.charAt(0).toUpperCase() + o.payment_method.slice(1) : '—';
+        const pmt = o.payment_method === 'qrph'
+            ? 'QRPh'
+            : (o.payment_method ? o.payment_method.charAt(0).toUpperCase() + o.payment_method.slice(1) : '—');
         const rec = o.receipt_number || '—';
         const cashier = o.cashier_name || 'Unknown';
         const customer = o.customer_name || 'Walk-in';

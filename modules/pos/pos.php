@@ -2,9 +2,13 @@
 require_once __DIR__ . '/../../config/session.php';
 require_once __DIR__ . '/../../config/constants.php';
 require_once __DIR__ . '/../../config/database.php';
+require_once __DIR__ . '/../../config/maya.php';
 require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/auth.php';
-requireLogin();
+$isMayaReturn = $_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'maya_return';
+if (!$isMayaReturn) {
+    requireLogin();
+}
 
 function resolvePosDiscount(PDO $pdo, float $subtotal, string $mode, string $code): array
 {
@@ -71,6 +75,184 @@ function resolvePosDiscount(PDO $pdo, float $subtotal, string $mode, string $cod
     ];
 }
 
+function requireMayaPaymentSettled(PDO $pdo, int $orderId): void
+{
+    $stmt = $pdo->prepare("
+        SELECT 1
+        FROM transactions
+        WHERE order_id = ? AND payment_method IN ('maya', 'qrph') AND payment_status <> 'paid'
+        LIMIT 1
+    ");
+    $stmt->execute([$orderId]);
+    if ($stmt->fetchColumn()) {
+        throw new RuntimeException('Maya payment must be completed before preparing this order.');
+    }
+}
+
+function refreshMayaPaymentStatus(PDO $pdo, array $transaction): string
+{
+    $payment = mayaApiRequest(
+        'GET',
+        '/payments/v1/payments/' . rawurlencode((string) $transaction['payment_id'])
+    );
+    if (
+        isset($payment['id'])
+        && !hash_equals((string) $transaction['payment_id'], (string) $payment['id'])
+    ) {
+        throw new RuntimeException('Maya returned a payment that does not match this order.');
+    }
+
+    $paymentAmount = $payment['totalAmount']['value']
+        ?? $payment['amount']['value']
+        ?? $payment['amount']
+        ?? null;
+    if (
+        is_numeric($paymentAmount)
+        && round((float) $paymentAmount, 2) !== round((float) $transaction['amount'], 2)
+    ) {
+        throw new RuntimeException('Maya returned payment details that do not match this order.');
+    }
+    if (
+        isset($payment['requestReferenceNumber'])
+        && !hash_equals((string) $transaction['receipt_number'], (string) $payment['requestReferenceNumber'])
+    ) {
+        throw new RuntimeException('Maya returned payment details that do not match this order.');
+    }
+    if (isset($payment['currency']) && strtoupper((string) $payment['currency']) !== 'PHP') {
+        throw new RuntimeException('Maya returned payment details that do not match this order.');
+    }
+
+    $paymentStatus = strtoupper((string) ($payment['status'] ?? $payment['paymentStatus'] ?? ''));
+    if ($paymentStatus === 'PAYMENT_SUCCESS' || ($payment['isPaid'] ?? false) === true) {
+        $update = $pdo->prepare("UPDATE transactions SET payment_status = 'paid' WHERE transaction_id = ? AND payment_status = 'pending'");
+        $update->execute([(int) $transaction['transaction_id']]);
+        return 'paid';
+    }
+    if (in_array($paymentStatus, ['PAYMENT_FAILED', 'PAYMENT_EXPIRED', 'PAYMENT_CANCELLED', 'AUTH_FAILED'], true)) {
+        $update = $pdo->prepare("UPDATE transactions SET payment_status = 'failed' WHERE transaction_id = ? AND payment_status = 'pending'");
+        $update->execute([(int) $transaction['transaction_id']]);
+        $cancelOrder = $pdo->prepare("UPDATE orders SET status = 'cancelled' WHERE order_id = ? AND status = 'pending'");
+        $cancelOrder->execute([(int) $transaction['order_id']]);
+        return 'failed';
+    }
+
+    return 'pending';
+}
+
+$mayaReturnNotice = null;
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'maya_return') {
+    try {
+        $returnOrderId = filter_var($_GET['order_id'] ?? null, FILTER_VALIDATE_INT);
+        $returnToken = (string) ($_GET['token'] ?? '');
+        if (!$returnOrderId || !preg_match('/^[a-f0-9]{64}$/', $returnToken)) {
+            throw new RuntimeException('The Maya payment return could not be matched to an order.');
+        }
+
+        $stmt = $pdo->prepare("
+            SELECT o.order_id, t.transaction_id, t.amount, t.payment_status,
+                   t.reference_number AS payment_id, t.receipt_number
+            FROM orders o
+            JOIN transactions t ON t.order_id = o.order_id
+            WHERE o.order_id = ? AND t.maya_return_token_hash = ? AND t.payment_method IN ('maya', 'qrph')
+            ORDER BY t.transaction_id DESC
+            LIMIT 1
+        ");
+        $stmt->execute([$returnOrderId, hash('sha256', $returnToken)]);
+        $mayaOrder = $stmt->fetch();
+        if (!$mayaOrder || empty($mayaOrder['payment_id'])) {
+            throw new RuntimeException('The Maya payment return could not be matched to an order.');
+        }
+
+        if ($mayaOrder['payment_status'] !== 'paid') {
+            $mayaOrder['payment_status'] = refreshMayaPaymentStatus($pdo, $mayaOrder);
+        }
+
+        if ($mayaOrder['payment_status'] === 'paid') {
+            $mayaReturnNotice = [
+                'success' => true,
+                'receipt_number' => (string) $mayaOrder['receipt_number'],
+                'total' => (float) $mayaOrder['amount'],
+                'order_id' => (int) $mayaOrder['order_id'],
+            ];
+        } else {
+            $mayaReturnNotice = [
+                'success' => false,
+                'message' => $mayaOrder['payment_status'] === 'failed'
+                    ? 'Maya did not complete the payment, so the order was cancelled. Please place the order again to retry.'
+                    : 'Maya is still processing this payment. Please check the transaction status before trying again.',
+            ];
+        }
+    } catch (Throwable $e) {
+        error_log('Maya payment return could not be verified: ' . $e->getMessage());
+        $mayaReturnNotice = [
+            'success' => false,
+            'message' => 'We could not verify the Maya payment. Please check the order status before trying again.',
+        ];
+    }
+}
+
+if ($isMayaReturn && empty($_SESSION['user_id'])) {
+    $resultMessage = !empty($mayaReturnNotice['success'])
+        ? 'Payment confirmed. You can return to the cashier.'
+        : 'Payment could not be confirmed yet. Please ask the cashier to check the order status.';
+    header('Content-Type: text/html; charset=utf-8');
+    ?>
+    <!doctype html>
+    <html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Maya payment status</title>
+        <style>
+            body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f7f0e7;color:#493627;font:16px system-ui,sans-serif}
+            main{width:min(420px,calc(100% - 40px));padding:30px;border:1px solid #eadfce;border-radius:20px;background:#fffdf9;text-align:center;box-shadow:0 16px 45px #49362720}
+            h1{margin:0 0 12px;font-size:24px}p{margin:0;color:#705b48;line-height:1.6}
+        </style>
+    </head>
+    <body><main><h1><?= !empty($mayaReturnNotice['success']) ? 'Payment confirmed' : 'Payment status' ?></h1><p><?= htmlspecialchars($resultMessage, ENT_QUOTES, 'UTF-8') ?></p></main></body>
+    </html>
+    <?php
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'maya_status') {
+    header('Content-Type: application/json');
+    try {
+        $statusOrderId = filter_var($_GET['order_id'] ?? null, FILTER_VALIDATE_INT);
+        if (!$statusOrderId) {
+            throw new RuntimeException('Invalid order.');
+        }
+        $stmt = $pdo->prepare("
+            SELECT t.transaction_id, t.payment_status, t.receipt_number, t.amount,
+                   t.reference_number AS payment_id, o.order_id
+            FROM transactions t
+            JOIN orders o ON o.order_id = t.order_id
+            WHERE t.order_id = ? AND o.user_id = ? AND t.payment_method IN ('maya', 'qrph')
+            ORDER BY t.transaction_id DESC
+            LIMIT 1
+        ");
+        $stmt->execute([$statusOrderId, (int) $_SESSION['user_id']]);
+        $status = $stmt->fetch();
+        if (!$status) {
+            throw new RuntimeException('Order payment status was not found.');
+        }
+        if ($status['payment_status'] === 'pending') {
+            $status['payment_status'] = refreshMayaPaymentStatus($pdo, $status);
+        }
+        echo json_encode([
+            'success' => true,
+            'payment_status' => $status['payment_status'],
+            'receipt_number' => $status['receipt_number'],
+            'total' => (float) $status['amount'],
+            'order_id' => (int) $statusOrderId,
+        ]);
+    } catch (Throwable $e) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    }
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['action'] === 'save_order') {
     header('Content-Type: application/json');
     $transactionStarted = false;
@@ -86,6 +268,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
             throw new Exception('Cart is empty.');
         }
 
+        $addonNameMap = [
+            'addon_extra_shot'    => ['Extra Espresso Shot', 25],
+            'addon_vanilla'       => ['Vanilla Syrup', 15],
+            'addon_caramel'       => ['Caramel Sauce', 15],
+            'addon_whipped_cream' => ['Whipped Cream', 20],
+            'addon_soy_milk'      => ['Soy Milk', 20],
+            'addon_almond_milk'   => ['Almond Milk', 25]
+        ];
+        $sizePrices = ['small' => 0, 'medium' => 15, 'large' => 25];
+        $productLookup = $pdo->prepare("
+            SELECT p.name, p.price, p.status, c.name AS category_name
+            FROM products p
+            LEFT JOIN categories c ON c.category_id = p.category_id
+            WHERE p.product_id = ?
+            LIMIT 1
+        ");
         $items = [];
         $subtotal = 0.0;
         foreach ($itemsData as $item) {
@@ -93,21 +291,57 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
                 continue;
             }
 
+            $productId = (int) ($item['id'] ?? 0);
+            $productLookup->execute([$productId]);
+            $product = $productLookup->fetch();
+            if (!$product || $product['status'] !== 'available') {
+                throw new Exception('A selected product is no longer available.');
+            }
+
             $quantity = max(1, (int) ($item['qty'] ?? 1));
-            $unitPrice = max(0, (float) ($item['unit_price'] ?? 0));
+            $isDrink = preg_match('/coffee|tea|drink|beverage|refresh|frappe|juice|smoothie|soda|lemonade/i', (string) ($product['category_name'] ?? '')) === 1;
+            $size = $isDrink ? strtolower(trim((string) ($item['size'] ?? 'small'))) : 'small';
+            if ($isDrink && !isset($sizePrices[$size])) {
+                throw new Exception('Invalid drink size.');
+            }
+
+            $selectedAddons = [];
+            $addonTotal = 0.0;
+            $addonSelections = $isDrink && is_array($item['addon_ids'] ?? null) ? $item['addon_ids'] : [];
+            foreach ($addonSelections as $addonSelection) {
+                if (is_array($addonSelection)) {
+                    $addonId = $addonSelection['id'] ?? '';
+                    $addonQuantity = max(0, min(99, (int) ($addonSelection['qty'] ?? 0)));
+                } else {
+                    $addonId = $addonSelection;
+                    $addonQuantity = 1;
+                }
+
+                if (!is_string($addonId) || !isset($addonNameMap[$addonId])) {
+                    throw new Exception('An invalid add-on was selected.');
+                }
+                if ($addonQuantity === 0) {
+                    continue;
+                }
+
+                $selectedAddons[] = ['id' => $addonId, 'qty' => $addonQuantity];
+                $addonTotal += $addonNameMap[$addonId][1] * $addonQuantity;
+            }
+
+            $unitPrice = round((float) $product['price'] + ($isDrink ? $sizePrices[$size] + $addonTotal : 0), 2);
             $subtotal += $quantity * $unitPrice;
 
             $items[] = [
-                'id' => (int) ($item['id'] ?? 0),
-                'name' => is_scalar($item['name'] ?? null) ? substr(trim((string) $item['name']), 0, 100) : 'Product',
+                'id' => $productId,
+                'name' => $product['name'],
                 'qty' => $quantity,
                 'unit_price' => $unitPrice,
-                'size' => $item['size'] ?? null,
-                'temp' => $item['temp'] ?? null,
-                'sugar' => $item['sugar'] ?? null,
-                'ice' => $item['ice'] ?? null,
-                'instructions' => $item['instructions'] ?? null,
-                'addon_ids' => is_array($item['addon_ids'] ?? null) ? $item['addon_ids'] : [],
+                'size' => $isDrink ? $size : null,
+                'temp' => $isDrink && is_scalar($item['temp'] ?? null) ? (string) $item['temp'] : null,
+                'sugar' => $isDrink && is_scalar($item['sugar'] ?? null) ? (string) $item['sugar'] : null,
+                'ice' => $isDrink && is_scalar($item['ice'] ?? null) ? (string) $item['ice'] : null,
+                'instructions' => is_scalar($item['instructions'] ?? null) ? substr(trim((string) $item['instructions']), 0, 1000) : null,
+                'addon_ids' => $selectedAddons,
             ];
         }
 
@@ -137,17 +371,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         }
 
         $paymentMethod = strtolower(trim((string) ($data['payment_method'] ?? 'cash')));
-        if (!in_array($paymentMethod, ['cash', 'card', 'gcash', 'maya'], true)) {
+        if (!in_array($paymentMethod, ['cash', 'card', 'qrph', 'maya'], true)) {
             $paymentMethod = 'cash';
         }
-
+        $mayaPaymentType = $paymentMethod === 'maya'
+            ? strtolower(trim((string) ($data['maya_payment_type'] ?? 'qrph')))
+            : 'qrph';
+        if (!in_array($mayaPaymentType, ['qrph', 'wallet'], true)) {
+            throw new Exception('Invalid Maya payment option.');
+        }
         $receiptNumber = is_scalar($data['receipt_number'] ?? null) ? substr(trim((string) $data['receipt_number']), 0, 100) : '';
         if ($receiptNumber === '') {
             $receiptNumber = 'POS-' . date('Ymd') . '-' . str_pad((string) random_int(1, 9999), 4, '0', STR_PAD_LEFT);
         }
+        if (in_array($paymentMethod, ['maya', 'qrph'], true)) {
+            $receiptPrefix = $paymentMethod === 'qrph' ? 'QRPH-' : 'MAYA-';
+            $receiptNumber = $receiptPrefix . date('Ymd') . '-' . strtoupper(bin2hex(random_bytes(8)));
+        }
 
-        $cashReceived = isset($data['cash_received']) && $data['cash_received'] !== '' ? (float) $data['cash_received'] : null;
-        $changeDue = isset($data['change_due']) && $data['change_due'] !== '' ? (float) $data['change_due'] : null;
+        $cashReceived = !in_array($paymentMethod, ['maya', 'qrph'], true) && isset($data['cash_received']) && $data['cash_received'] !== '' ? (float) $data['cash_received'] : null;
+        $changeDue = !in_array($paymentMethod, ['maya', 'qrph'], true) && isset($data['change_due']) && $data['change_due'] !== '' ? (float) $data['change_due'] : null;
 
         $pdo->beginTransaction();
         $transactionStarted = true;
@@ -157,15 +400,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         $stmt = $pdo->prepare("INSERT INTO orders (customer_name, customer_id, user_id, total_amount, status, created_at) VALUES (?, ?, ?, ?, 'pending', NOW())");
         $stmt->execute([$customerName, $customerId, $userId, $totalAmount]);
         $orderId = $pdo->lastInsertId();
-
-        $addonNameMap = [
-            'addon_extra_shot'    => ['Extra Espresso Shot', 25],
-            'addon_vanilla'       => ['Vanilla Syrup', 15],
-            'addon_caramel'       => ['Caramel Sauce', 15],
-            'addon_whipped_cream' => ['Whipped Cream', 20],
-            'addon_soy_milk'      => ['Soy Milk', 20],
-            'addon_almond_milk'   => ['Almond Milk', 25]
-        ];
 
         foreach ($items as $item) {
             $stmt = $pdo->prepare("INSERT INTO order_items (order_id, product_id, product_name, quantity, price, size, temperature, sugar_level, ice_level, instructions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
@@ -205,12 +439,77 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
             }
         }
 
-        $stmt = $pdo->prepare("INSERT INTO transactions (order_id, amount, payment_method, reference_number, cash_received, change_due, discount_type, discount_amount, receipt_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        $mayaRedirectUrl = null;
+        $mayaQrCodeBody = null;
+        $mayaReturnTokenHash = null;
+        $transactionReference = $receiptNumber;
+        $paymentStatus = 'paid';
+        if (in_array($paymentMethod, ['maya', 'qrph'], true)) {
+            $mayaReturnToken = bin2hex(random_bytes(32));
+            $mayaReturnTokenHash = hash('sha256', $mayaReturnToken);
+            $returnUrl = BASE_URL . '/modules/pos/pos.php?action=maya_return&order_id='
+                . rawurlencode((string) $orderId) . '&token=' . rawurlencode($mayaReturnToken);
+            $mayaEndpoint = $paymentMethod === 'maya' && $mayaPaymentType === 'wallet'
+                ? '/payby/v2/paymaya/payments'
+                : '/payments/v1/qr/payments';
+            $mayaPayment = mayaApiRequest('POST', $mayaEndpoint, [
+                'totalAmount' => [
+                    'currency' => 'PHP',
+                    'value' => number_format($totalAmount, 2, '.', ''),
+                ],
+                'redirectUrl' => [
+                    'success' => $returnUrl,
+                    'failure' => $returnUrl,
+                    'cancel' => $returnUrl,
+                ],
+                'requestReferenceNumber' => $receiptNumber,
+            ], true);
+
+            $paymentId = trim((string) ($mayaPayment['paymentId'] ?? ''));
+            if ($paymentId === '' || strlen($paymentId) > 50) {
+                throw new RuntimeException('Maya did not return a valid payment session. Please try again.');
+            }
+            if ($paymentMethod === 'qrph' || $mayaPaymentType === 'qrph') {
+                $mayaQrCodeBody = trim((string) ($mayaPayment['qrCodeBody'] ?? ''));
+                if (
+                    $mayaQrCodeBody === ''
+                    || strlen($mayaQrCodeBody) > 2048
+                    || preg_match('//u', $mayaQrCodeBody) !== 1
+                ) {
+                    throw new RuntimeException('Maya did not return a valid QR payment. Please try again.');
+                }
+            }
+            $mayaRedirectUrl = trim((string) ($mayaPayment['redirectUrl'] ?? ''));
+            $redirectParts = $mayaRedirectUrl !== '' ? parse_url($mayaRedirectUrl) : false;
+            $redirectHost = is_array($redirectParts) ? strtolower((string) ($redirectParts['host'] ?? '')) : '';
+            $trustedRedirectHost = $redirectHost === 'maya.ph'
+                || str_ends_with($redirectHost, '.maya.ph')
+                || $redirectHost === 'paymaya.com'
+                || str_ends_with($redirectHost, '.paymaya.com');
+            if (
+                $redirectParts === false
+                || !filter_var($mayaRedirectUrl, FILTER_VALIDATE_URL)
+                || strtolower((string) ($redirectParts['scheme'] ?? '')) !== 'https'
+                || !$trustedRedirectHost
+                || isset($redirectParts['user'])
+                || isset($redirectParts['pass'])
+                || (isset($redirectParts['port']) && $redirectParts['port'] !== 443)
+            ) {
+                error_log('Maya returned a QR payment URL outside the trusted HTTPS host policy (host: ' . ($redirectHost ?: 'missing') . ').');
+                throw new RuntimeException('Maya returned an invalid QR payment address.');
+            }
+            $transactionReference = $paymentId;
+            $paymentStatus = 'pending';
+        }
+
+        $stmt = $pdo->prepare("INSERT INTO transactions (order_id, amount, payment_method, payment_status, maya_return_token_hash, reference_number, cash_received, change_due, discount_type, discount_amount, receipt_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
         $stmt->execute([
             $orderId,
             $totalAmount,
             $paymentMethod,
-            $receiptNumber,
+            $paymentStatus,
+            $mayaReturnTokenHash,
+            $transactionReference,
             $cashReceived,
             $changeDue,
             $discount['stored_type'],
@@ -226,6 +525,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
             'subtotal' => $subtotal,
             'discount_amount' => $discount['amount'],
             'grand_total' => $totalAmount,
+            'payment_url' => $mayaRedirectUrl,
+            'qr_code_body' => $mayaQrCodeBody,
+            'maya_payment_type' => $paymentMethod === 'maya' ? $mayaPaymentType : ($paymentMethod === 'qrph' ? 'qrph' : null),
         ]);
     } catch (Exception $e) {
         if ($transactionStarted) {
@@ -271,6 +573,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         if (!$orderId || !in_array($status, $allowed)) {
             throw new Exception('Invalid parameters');
         }
+        requireMayaPaymentSettled($pdo, $orderId);
         $stmt = $pdo->prepare("UPDATE orders SET status = ? WHERE order_id = ?");
         $stmt->execute([$status, $orderId]);
         echo json_encode(['success' => true]);
@@ -291,6 +594,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['action']) && $_GET['act
             LEFT JOIN users u ON o.user_id = u.user_id
             LEFT JOIN transactions t ON o.order_id = t.order_id
             WHERE o.status = 'completed'
+              AND (t.transaction_id IS NULL OR t.payment_status = 'paid')
             ORDER BY o.created_at DESC
             LIMIT 100
         ");
@@ -2049,7 +2353,7 @@ body.pos-page {
 }
 
 .pos-sidebar {
-    background: #f7f2e8;
+    background: #f1e8da;
     border-right-color: #e9e1d4;
     box-shadow: none;
     scrollbar-color: #d7cbbb transparent;
@@ -3105,7 +3409,7 @@ body.pos-page {
 .pos-sidebar {
     width: 21%;
     min-width: 260px;
-    background: #f7f2e8;
+    background: #f1e8da;
     border-right-color: #e5dccd;
 }
 
@@ -5195,6 +5499,7 @@ body.pos-page {
 
 .pos-sidebar .pos-brand h1 {
     font-size: 20px;
+    color: #6b4b3e;
     transform: none;
 }
 
@@ -5372,6 +5677,704 @@ body.pos-page {
         font-size: 18px;
     }
 }
+
+body.pos-page {
+    --pos-ink: #4a3529;
+    --pos-muted: #8d7968;
+    --pos-peach: #e79a76;
+    --pos-peach-soft: #fbe6d8;
+    --pos-sage: #8fb394;
+    --pos-sage-soft: #e6f0e4;
+    --pos-cream: #fffaf3;
+    --pos-line: rgba(255, 255, 255, 0.78);
+
+    background-color: #f7efe6 !important;
+    background-image:
+        radial-gradient(circle at 8% -6%, rgba(255, 255, 255, 0.95), transparent 38%),
+        radial-gradient(circle at 96% 10%, rgba(232, 183, 155, 0.24), transparent 34%),
+        radial-gradient(circle at 20% 90%, rgba(143, 179, 148, 0.16), transparent 32%),
+        radial-gradient(circle at 1px 1px, rgba(139, 105, 78, 0.06) 1px, transparent 0) !important;
+    background-size: auto, auto, auto, 26px 26px !important;
+}
+
+.pos-sidebar {
+    isolation: isolate;
+    overflow: hidden;
+    border: 1px solid var(--pos-line);
+    border-right-color: rgba(255, 255, 255, 0.92);
+    border-radius: 0 30px 30px 0;
+    background:
+        radial-gradient(circle at 12% 2%, rgba(255, 255, 255, 0.95), transparent 34%),
+        radial-gradient(ellipse at 105% 18%, rgba(231, 154, 118, 0.24), transparent 34%),
+        radial-gradient(ellipse at -10% 88%, rgba(143, 179, 148, 0.22), transparent 34%),
+        radial-gradient(circle at 1px 1px, rgba(139, 105, 78, 0.08) 1px, transparent 0),
+        linear-gradient(150deg, rgba(255, 250, 243, 0.84), rgba(253, 239, 230, 0.74) 48%, rgba(235, 244, 233, 0.78));
+    background-size: auto, auto, auto, 22px 22px, auto;
+    background-clip: padding-box;
+    box-shadow:
+        inset 2px 2px 0 rgba(255, 255, 255, 0.9),
+        inset -2px -2px 0 rgba(139, 105, 78, 0.06),
+        inset 0 -28px 52px rgba(255, 255, 255, 0.16),
+        16px 0 44px rgba(94, 67, 48, 0.09);
+    color: var(--pos-ink);
+    -webkit-backdrop-filter: blur(24px) saturate(145%) brightness(1.02);
+    backdrop-filter: blur(24px) saturate(145%) brightness(1.02);
+}
+
+.pos-sidebar::before {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    border-radius: inherit;
+    background:
+        radial-gradient(circle at 18% 18%, rgba(255, 255, 255, 0.95) 0 14px, transparent 15px),
+        radial-gradient(circle at 88% 12%, rgba(231, 154, 118, 0.22) 0 26px, transparent 27px),
+        radial-gradient(circle at 8% 76%, rgba(143, 179, 148, 0.2) 0 30px, transparent 31px),
+        radial-gradient(circle at 94% 84%, rgba(255, 255, 255, 0.75) 0 18px, transparent 19px),
+        repeating-linear-gradient(115deg, transparent 0 22px, rgba(255, 255, 255, 0.18) 22px 23px),
+        radial-gradient(circle at 1px 1px, rgba(139, 105, 78, 0.08) 1px, transparent 0);
+    background-size: auto, auto, auto, auto, 180px 180px, 24px 24px;
+    animation: posPlayfulDrift 18s ease-in-out infinite alternate;
+    content: '';
+    opacity: 0.72;
+    pointer-events: none;
+}
+
+.pos-sidebar::after {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    padding: 1px;
+    border-radius: inherit;
+    background: linear-gradient(145deg, rgba(255, 255, 255, 0.96), rgba(231, 154, 118, 0.28) 44%, rgba(143, 179, 148, 0.26) 74%, rgba(255, 255, 255, 0.92));
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        inset 16px 0 34px rgba(255, 255, 255, 0.16),
+        inset -14px 0 32px rgba(139, 105, 78, 0.05);
+    content: '';
+    pointer-events: none;
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+}
+
+.pos-sidebar > * {
+    position: relative;
+    z-index: 1;
+}
+
+@keyframes posPlayfulDrift {
+    from {
+        background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 0 0;
+    }
+
+    to {
+        background-position: 14px -8px, -18px 10px, 12px -14px, -10px -8px, 24px 18px, 6px 6px;
+    }
+}
+
+.pos-sidebar .pos-brand {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr);
+    column-gap: 12px;
+    padding: 18px;
+    border-bottom-color: rgba(255, 255, 255, 0.8);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.46), rgba(255, 255, 255, 0));
+    text-align: left;
+}
+
+.pos-sidebar .pos-brand::before {
+    position: absolute;
+    top: 20px;
+    right: 18px;
+    width: 34px;
+    height: 34px;
+    border: 1px dashed rgba(231, 154, 118, 0.55);
+    border-radius: 50%;
+    background: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.96), rgba(251, 230, 216, 0.45) 62%, transparent 64%);
+    box-shadow: 18px 20px 0 -12px rgba(143, 179, 148, 0.4), -10px 30px 0 -13px rgba(231, 154, 118, 0.38);
+    content: '';
+    pointer-events: none;
+}
+
+.pos-sidebar .pos-brand::after {
+    height: 2px;
+    background: linear-gradient(90deg, rgba(231, 154, 118, 0.45), rgba(143, 179, 148, 0.18), transparent);
+}
+
+.pos-sidebar .pos-logo {
+    grid-row: 1 / 3;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    border: 1px solid rgba(255, 255, 255, 0.95);
+    border-radius: 15px;
+    background: rgba(255, 255, 255, 0.78);
+    box-shadow: 0 8px 18px rgba(120, 75, 35, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    transform: rotate(-5deg);
+    transition: transform 0.3s ease, box-shadow 0.3s ease;
+}
+
+.pos-sidebar:hover .pos-logo {
+    box-shadow: 0 11px 22px rgba(120, 75, 35, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    transform: rotate(0deg) translateY(-2px);
+}
+
+.pos-sidebar .pos-brand h1 {
+    align-self: end;
+    margin: 0;
+    padding-top: 0;
+    color: var(--pos-ink);
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.3px;
+    transform: none;
+}
+
+.pos-sidebar .pos-brand p {
+    align-self: start;
+    margin-top: 3px;
+    color: var(--pos-peach);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 1.4px;
+    text-transform: uppercase;
+    transform: none;
+}
+
+.pos-sidebar .s-tab {
+    min-height: 44px;
+    gap: 8px;
+    padding: 8px 12px;
+    border: 1px solid rgba(255, 255, 255, 0.82);
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.48);
+    color: var(--pos-muted);
+    font-size: 14px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    transition: background-color 0.22s ease, border-color 0.22s ease, color 0.22s ease, transform 0.22s ease, box-shadow 0.22s ease;
+}
+
+.pos-sidebar .s-tab:hover {
+    background: rgba(255, 255, 255, 0.76);
+    color: var(--pos-ink);
+    transform: translateY(-1px);
+}
+
+.pos-sidebar .s-tab.active {
+    border-color: rgba(255, 255, 255, 0.96);
+    background: linear-gradient(135deg, #fff7ef, var(--pos-peach-soft));
+    color: var(--pos-ink);
+    font-weight: 600;
+    box-shadow: 0 8px 18px rgba(231, 154, 118, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+
+.pos-sidebar .s-tab.active::before {
+    top: auto;
+    right: auto;
+    bottom: 6px;
+    left: 14px;
+    width: 22px;
+    height: 3px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--pos-peach), var(--pos-sage));
+    box-shadow: none;
+}
+
+.pos-sidebar .s-tab i {
+    color: var(--pos-peach);
+}
+
+.pos-search-wrap .input-group {
+    min-height: 44px;
+    border: 1px solid rgba(255, 255, 255, 0.88);
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.76);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 6px 16px rgba(94, 67, 48, 0.06);
+    transition: border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.pos-search-wrap .input-group:focus-within {
+    border-color: rgba(231, 154, 118, 0.62);
+    box-shadow: 0 0 0 3px rgba(231, 154, 118, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.94);
+}
+
+.pos-search-wrap .input-group-text {
+    color: var(--pos-peach);
+}
+
+.pos-search-wrap .form-control {
+    color: var(--pos-ink);
+}
+
+.pos-search-wrap .form-control::placeholder {
+    color: var(--pos-muted);
+}
+
+.pos-categories-label {
+    color: var(--pos-muted);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+}
+
+.pos-categories-label::after {
+    background: linear-gradient(90deg, rgba(231, 154, 118, 0.42), rgba(143, 179, 148, 0.16), transparent);
+}
+
+.pos-sidebar .cat-btn {
+    min-height: 42px;
+    gap: 9px;
+    padding: 6px 10px;
+    border: 1px solid transparent;
+    border-radius: 14px;
+    background: transparent;
+    color: #6a584b;
+    font-size: 13px;
+    transition: background-color 0.22s ease, border-color 0.22s ease, color 0.22s ease, transform 0.22s ease, box-shadow 0.22s ease;
+}
+
+.pos-sidebar .cat-btn > i {
+    flex: 0 0 26px;
+    width: 26px;
+    height: 26px;
+    margin: 0 !important;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.66);
+    color: #c17d55;
+    font-size: 15px;
+    transition: background-color 0.22s ease, color 0.22s ease, transform 0.22s ease;
+}
+
+.pos-sidebar .cat-btn:hover {
+    border-color: rgba(255, 255, 255, 0.88);
+    background: rgba(255, 255, 255, 0.66);
+    color: var(--pos-ink);
+    transform: translateX(3px);
+}
+
+.pos-sidebar .cat-btn:hover > i {
+    background: var(--pos-peach-soft);
+    color: var(--pos-peach);
+    transform: rotate(-6deg);
+}
+
+.pos-sidebar .cat-btn.active {
+    border-color: rgba(255, 255, 255, 0.94);
+    background: linear-gradient(135deg, #fffaf4, var(--pos-peach-soft));
+    color: var(--pos-ink);
+    font-weight: 600;
+    box-shadow: 0 8px 18px rgba(231, 154, 118, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+
+.pos-sidebar .cat-btn.active::before {
+    top: 10px;
+    bottom: 10px;
+    left: 8px;
+    width: 3px;
+    border-radius: 999px;
+    background: linear-gradient(180deg, var(--pos-peach), var(--pos-sage));
+}
+
+.pos-sidebar .cat-btn.active > i {
+    background: linear-gradient(135deg, #f3b18e, var(--pos-peach));
+    color: #fffaf4;
+    box-shadow: 0 4px 10px rgba(231, 154, 118, 0.25);
+}
+
+.pos-sidebar .cat-btn .cat-count {
+    border: 1px solid rgba(255, 255, 255, 0.64);
+    background: var(--pos-sage-soft);
+    color: #6f8d72;
+    border-radius: 8px;
+    font-size: 11px;
+}
+
+.pos-sidebar .cat-btn.active .cat-count {
+    background: #f8dfcf;
+    color: #a35f3a;
+}
+
+.pos-sidebar::-webkit-scrollbar-thumb,
+.pos-categories::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    background: rgba(255, 255, 255, 0.7);
+    background-clip: padding-box;
+}
+
+.pos-sidebar-footer {
+    border-top-color: rgba(255, 255, 255, 0.8);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.32));
+}
+
+.pos-sidebar-status {
+    border: 1px solid rgba(255, 255, 255, 0.94);
+    border-radius: 18px;
+    background: rgba(255, 255, 255, 0.72);
+    box-shadow: 0 8px 20px rgba(94, 67, 48, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+
+.pos-sidebar-status-heading strong {
+    color: var(--pos-sage);
+}
+
+.pos-sidebar-status-track {
+    background: #eeeae2;
+}
+
+.pos-sidebar-status-track span {
+    background: linear-gradient(90deg, var(--pos-sage), var(--pos-peach));
+}
+
+.pos-sidebar-status p::before {
+    background: var(--pos-sage);
+}
+
+.pos-sidebar .pos-cashier {
+    background: transparent;
+}
+
+.pos-sidebar .pos-cashier-avatar {
+    border: 2px solid rgba(255, 255, 255, 0.96);
+    border-radius: 50%;
+    background: linear-gradient(135deg, #f8d8c3, #efb38f);
+    color: #6f432c;
+    box-shadow: 0 5px 14px rgba(120, 75, 35, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.pos-sidebar .pos-cashier-info .name {
+    color: var(--pos-ink);
+}
+
+.pos-sidebar .pos-cashier-info .label {
+    color: var(--pos-muted);
+}
+
+.pos-sidebar .cat-btn:focus-visible,
+.pos-sidebar .s-tab:focus-visible,
+.pos-search-wrap .form-control:focus-visible {
+    outline: 2px solid var(--pos-peach);
+    outline-offset: 2px;
+}
+
+@media (max-width: 992px) {
+    .pos-sidebar {
+        border-right: 0;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.88);
+        border-radius: 0 0 24px 24px;
+    }
+
+    .pos-sidebar .pos-brand {
+        grid-template-columns: 36px minmax(0, 1fr);
+        column-gap: 10px;
+        padding: 10px 14px;
+    }
+
+    .pos-sidebar .pos-logo {
+        width: 36px;
+        height: 36px;
+        border-radius: 12px;
+    }
+
+    .pos-sidebar .pos-brand h1 {
+        font-size: 16px;
+    }
+}
+
+@media (max-width: 576px) {
+    .pos-sidebar {
+        border-radius: 0 0 18px 18px;
+    }
+
+    .pos-sidebar .pos-cashier-info .name {
+        max-width: 130px;
+    }
+
+    .pos-sidebar .cat-btn {
+        border-radius: 999px;
+    }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .pos-sidebar {
+        background: rgba(255, 250, 243, 0.95);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .pos-sidebar::before {
+        animation: none;
+    }
+
+    .pos-sidebar .pos-logo,
+    .pos-sidebar .s-tab,
+    .pos-sidebar .cat-btn,
+    .pos-sidebar .cat-btn > i {
+        transition: none;
+    }
+
+    .pos-sidebar:hover .pos-logo,
+    .pos-sidebar .s-tab:hover,
+    .pos-sidebar .cat-btn:hover,
+    .pos-sidebar .cat-btn:hover > i {
+        transform: none;
+    }
+}
+
+body.pos-page {
+    --pos-ink: #3d2b21;
+    --pos-muted: #7a6656;
+    --pos-peach: #d98860;
+    --pos-peach-soft: #f6dcc9;
+    --pos-sage: #7da184;
+    --pos-sage-soft: #dce9d8;
+    --pos-line: rgba(255, 248, 238, 0.68);
+
+    background-color: #efe3d5 !important;
+    background-image:
+        radial-gradient(circle at 8% -6%, rgba(255, 249, 240, 0.88), transparent 38%),
+        radial-gradient(circle at 96% 10%, rgba(199, 118, 82, 0.3), transparent 34%),
+        radial-gradient(circle at 20% 90%, rgba(104, 141, 111, 0.22), transparent 32%),
+        radial-gradient(circle at 1px 1px, rgba(81, 54, 36, 0.08) 1px, transparent 0) !important;
+}
+
+.pos-sidebar {
+    border-color: var(--pos-line);
+    border-right-color: rgba(255, 248, 238, 0.82);
+    background:
+        radial-gradient(circle at 12% 2%, rgba(255, 249, 240, 0.78), transparent 34%),
+        radial-gradient(ellipse at 105% 18%, rgba(199, 118, 82, 0.28), transparent 34%),
+        radial-gradient(ellipse at -10% 88%, rgba(104, 141, 111, 0.26), transparent 34%),
+        radial-gradient(circle at 1px 1px, rgba(81, 54, 36, 0.11) 1px, transparent 0),
+        linear-gradient(150deg, rgba(235, 219, 202, 0.9), rgba(244, 225, 209, 0.84) 48%, rgba(216, 230, 213, 0.88));
+    box-shadow:
+        inset 2px 2px 0 rgba(255, 248, 238, 0.78),
+        inset -2px -2px 0 rgba(74, 48, 30, 0.1),
+        inset 0 -28px 52px rgba(91, 58, 36, 0.08),
+        16px 0 44px rgba(63, 42, 28, 0.14);
+    -webkit-backdrop-filter: blur(26px) saturate(140%) brightness(0.96);
+    backdrop-filter: blur(26px) saturate(140%) brightness(0.96);
+}
+
+.pos-sidebar::before {
+    background:
+        radial-gradient(circle at 18% 18%, rgba(255, 249, 240, 0.78) 0 14px, transparent 15px),
+        radial-gradient(circle at 88% 12%, rgba(199, 118, 82, 0.28) 0 26px, transparent 27px),
+        radial-gradient(circle at 8% 76%, rgba(104, 141, 111, 0.26) 0 30px, transparent 31px),
+        radial-gradient(circle at 94% 84%, rgba(255, 248, 238, 0.62) 0 18px, transparent 19px),
+        repeating-linear-gradient(115deg, transparent 0 22px, rgba(255, 248, 238, 0.14) 22px 23px),
+        radial-gradient(circle at 1px 1px, rgba(81, 54, 36, 0.1) 1px, transparent 0);
+    opacity: 0.66;
+}
+
+.pos-sidebar::after {
+    background: linear-gradient(145deg, rgba(255, 248, 238, 0.9), rgba(199, 118, 82, 0.34) 44%, rgba(104, 141, 111, 0.32) 74%, rgba(255, 248, 238, 0.86));
+}
+
+.pos-sidebar .pos-brand {
+    border-bottom-color: rgba(255, 248, 238, 0.66);
+    background: linear-gradient(180deg, rgba(255, 248, 238, 0.34), rgba(255, 248, 238, 0));
+}
+
+.pos-sidebar .pos-logo {
+    background: rgba(255, 248, 238, 0.7);
+}
+
+.pos-sidebar .s-tab {
+    border-color: rgba(255, 248, 238, 0.68);
+    background: rgba(255, 248, 238, 0.4);
+}
+
+.pos-sidebar .s-tab:hover {
+    background: rgba(255, 248, 238, 0.66);
+}
+
+.pos-sidebar .s-tab.active {
+    background: linear-gradient(135deg, #f5e4d3, var(--pos-peach-soft));
+}
+
+.pos-search-wrap .input-group {
+    border-color: rgba(255, 248, 238, 0.78);
+    background: rgba(255, 248, 238, 0.7);
+}
+
+.pos-sidebar .cat-btn {
+    color: #5c4a3d;
+}
+
+.pos-sidebar .cat-btn > i {
+    background: rgba(255, 248, 238, 0.6);
+}
+
+.pos-sidebar .cat-btn:hover {
+    background: rgba(255, 248, 238, 0.6);
+    color: #39281e;
+}
+
+.pos-sidebar .cat-btn.active {
+    background: linear-gradient(135deg, #f5e7d8, var(--pos-peach-soft));
+}
+
+.pos-sidebar-footer {
+    border-top-color: rgba(255, 248, 238, 0.64);
+    background: linear-gradient(180deg, rgba(255, 248, 238, 0), rgba(255, 248, 238, 0.24));
+}
+
+.pos-sidebar-status {
+    border-color: rgba(255, 248, 238, 0.78);
+    background: rgba(255, 248, 238, 0.66);
+}
+
+.pos-sidebar-status-heading strong {
+    color: #668b6e;
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .pos-sidebar {
+        background: rgba(235, 219, 202, 0.96);
+    }
+}
+
+.pos-sidebar .pos-brand {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 24px 18px 20px;
+    grid-template-columns: none;
+    text-align: center;
+}
+
+.pos-sidebar .pos-brand::before {
+    top: 18px;
+    right: 50%;
+    width: 26px;
+    height: 26px;
+    opacity: 0.72;
+    transform: translateX(58px);
+    box-shadow: 14px 16px 0 -10px rgba(143, 179, 148, 0.36), -8px 24px 0 -11px rgba(231, 154, 118, 0.34);
+}
+
+.pos-sidebar .pos-logo {
+    grid-row: auto;
+    width: 72px;
+    height: 72px;
+    margin: 0 auto 4px;
+    padding: 12px;
+    border-radius: 24px;
+    transform: none;
+}
+
+.pos-sidebar:hover .pos-logo {
+    transform: translateY(-2px);
+}
+
+.pos-sidebar .pos-logo img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.pos-sidebar .pos-brand h1,
+.pos-sidebar .pos-brand p {
+    align-self: center;
+    width: 100%;
+    margin: 0;
+    text-align: center;
+    transform: none;
+}
+
+.pos-sidebar .pos-brand h1 {
+    font-size: 18px;
+    line-height: 1.15;
+}
+
+.pos-sidebar .pos-brand p {
+    font-size: 10px;
+}
+
+@media (max-width: 992px) {
+    .pos-sidebar .pos-brand {
+        gap: 4px;
+        padding: 14px 12px 12px;
+    }
+
+    .pos-sidebar .pos-brand::before {
+        top: 10px;
+        width: 20px;
+        height: 20px;
+        transform: translateX(48px);
+    }
+
+    .pos-sidebar .pos-logo {
+        width: 56px;
+        height: 56px;
+        margin-bottom: 2px;
+        padding: 9px;
+        border-radius: 18px;
+    }
+
+    .pos-sidebar .pos-brand h1 {
+        font-size: 15px;
+    }
+
+    .pos-sidebar .pos-brand p {
+        font-size: 9px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .pos-sidebar:hover .pos-logo {
+        transform: none;
+    }
+}
+
+.pos-sidebar .pos-logo {
+    width: 96px;
+    height: 96px;
+    margin: 0 auto 6px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
+
+.pos-sidebar:hover .pos-logo {
+    box-shadow: none;
+    transform: scale(1.03);
+}
+
+.pos-sidebar .pos-logo img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+@media (max-width: 992px) {
+    .pos-sidebar .pos-logo {
+        width: 76px;
+        height: 76px;
+        margin-bottom: 4px;
+    }
+}
+
+@media (max-width: 576px) {
+    .pos-sidebar .pos-logo {
+        width: 68px;
+        height: 68px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .pos-sidebar:hover .pos-logo {
+        transform: none;
+    }
+}
 </style>
 
 <div class="pos-wrapper">
@@ -5459,8 +6462,9 @@ body.pos-page {
             <?php foreach ($products as $product):
                 $productImg = resolveProductImage($product['image'] ?? null, $product['name'], false);
                 $available = $product['status'] === 'available';
+                $isDrinkProduct = preg_match('/coffee|tea|drink|beverage|refresh|frappe|juice|smoothie|soda|lemonade/i', (string) ($product['category_name'] ?? '')) === 1;
             ?>
-            <div class="product-card<?php echo $available ? '' : ' unavailable'; ?>" data-id="<?php echo $product['product_id']; ?>" data-category="<?php echo $product['category_id']; ?>" data-category-name="<?php echo htmlspecialchars($product['category_name'] ?? ''); ?>" data-name="<?php echo htmlspecialchars($product['name']); ?>" data-price="<?php echo $product['price']; ?>" onclick="<?php echo $available ? "openCustomizationModal({$product['product_id']}, '" . htmlspecialchars(addslashes($product['name'])) . "', {$product['price']})" : ''; ?>">
+            <div class="product-card<?php echo $available ? '' : ' unavailable'; ?>" data-id="<?php echo $product['product_id']; ?>" data-category="<?php echo $product['category_id']; ?>" data-category-name="<?php echo htmlspecialchars($product['category_name'] ?? ''); ?>" data-is-drink="<?php echo $isDrinkProduct ? '1' : '0'; ?>" data-name="<?php echo htmlspecialchars($product['name']); ?>" data-price="<?php echo $product['price']; ?>" onclick="<?php echo $available ? "openCustomizationModal({$product['product_id']}, '" . htmlspecialchars(addslashes($product['name'])) . "', {$product['price']})" : ''; ?>">
                 <div class="img-wrap">
                     <?php if ($productImg): ?>
                     <img src="<?php echo $productImg; ?>" alt="<?php echo htmlspecialchars($product['name']); ?>" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
@@ -5551,7 +6555,7 @@ body.pos-page {
                     </div>
                 </div>
 
-                <div class="modal-options-grid">
+                <div class="modal-options-grid" id="drinkOptions">
                     <div class="modal-option">
                         <span class="opt-label">Size</span>
                         <div class="seg-group">
@@ -5602,7 +6606,7 @@ body.pos-page {
                     </div>
                 </div>
 
-                <div class="modal-option full-width">
+                <div class="modal-option full-width" id="drinkAddonsSection">
                     <span class="opt-label">Add-ons</span>
                     <div class="addons-grid" id="modalAddons">
                         <div class="addon-card" id="addon_extra_shot" data-price="25" data-quantity="0">
@@ -5675,7 +6679,7 @@ body.pos-page {
                         <span class="opt-label" style="display:block;font-size:10px;font-weight:600;color:#8b7d6b;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:7px;">Order Summary</span>
                         <div class="order-summary-card">
                             <div class="os-row"><span>Subtotal</span><span class="os-val" id="osSubtotal">₱0.00</span></div>
-                            <div class="os-row"><span>Add-ons</span><span class="os-val" id="osAddons">₱0.00</span></div>
+                            <div class="os-row" id="osAddonsRow"><span>Add-ons</span><span class="os-val" id="osAddons">₱0.00</span></div>
                             <div class="os-row"><span>Qty</span><span class="os-val" id="osQty">1</span></div>
                             <div class="os-row os-total"><span>TOTAL</span><span class="os-val" id="modalTotal">₱0.00</span></div>
                         </div>
@@ -5684,7 +6688,7 @@ body.pos-page {
 
                 <div class="modal-option full-width" style="margin-bottom:4px;">
                     <span class="opt-label">Notes</span>
-                    <textarea id="modalInstructions" class="notes-area" rows="2" placeholder="• Less sweet&#10;• No whipped cream&#10;• Extra hot"></textarea>
+                    <textarea id="modalInstructions" class="notes-area" rows="2" placeholder="Optional special instructions"></textarea>
                 </div>
 
             </div>
@@ -5717,11 +6721,11 @@ body.pos-page {
                 </div>
 
                 <div id="viewDetailsBody">
-                    <div class="view-row"><span class="view-label">Size</span><span class="view-value" id="viewSize">—</span></div>
-                    <div class="view-row"><span class="view-label">Temperature</span><span class="view-value" id="viewTemp">—</span></div>
-                    <div class="view-row"><span class="view-label">Sugar Level</span><span class="view-value" id="viewSugar">—</span></div>
-                    <div class="view-row"><span class="view-label">Ice Level</span><span class="view-value" id="viewIce">—</span></div>
-                    <div class="view-row"><span class="view-label">Add-ons</span><span class="view-value" id="viewAddons">None</span></div>
+                    <div class="view-row drink-only-detail"><span class="view-label">Size</span><span class="view-value" id="viewSize">—</span></div>
+                    <div class="view-row drink-only-detail"><span class="view-label">Temperature</span><span class="view-value" id="viewTemp">—</span></div>
+                    <div class="view-row drink-only-detail"><span class="view-label">Sugar Level</span><span class="view-value" id="viewSugar">—</span></div>
+                    <div class="view-row drink-only-detail"><span class="view-label">Ice Level</span><span class="view-value" id="viewIce">—</span></div>
+                    <div class="view-row drink-only-detail"><span class="view-label">Add-ons</span><span class="view-value" id="viewAddons">None</span></div>
                     <div class="view-row"><span class="view-label">Quantity</span><span class="view-value" id="viewQty">—</span></div>
                     <div class="view-row"><span class="view-label">Instructions</span><span class="view-value" id="viewInstructions">None</span></div>
                     <div class="view-row view-total"><span class="view-label">Item Subtotal</span><span class="view-value" id="viewSubtotal" style="font-weight:700;color:#c8a96e;font-size:16px;">—</span></div>
@@ -5799,28 +6803,32 @@ body.pos-page {
                                         <span class="pmt-icon"><i class="bi bi-cash-coin"></i></span>
                                         <span class="pmt-label">Cash</span>
                                     </label>
-                                    <label class="pmt-option" onclick="document.getElementById('pmtGCash').checked=true; onPmtMethodChange()">
-                                        <input type="radio" name="pmtMethod" id="pmtGCash" value="gcash" onchange="onPmtMethodChange()">
-                                        <span class="pmt-icon"><i class="bi bi-phone"></i></span>
-                                        <span class="pmt-label">GCash</span>
+                                    <label class="pmt-option" onclick="document.getElementById('pmtQrph').checked=true; onPmtMethodChange()">
+                                        <input type="radio" name="pmtMethod" id="pmtQrph" value="qrph" onchange="onPmtMethodChange()">
+                                        <span class="pmt-icon"><i class="bi bi-qr-code"></i></span>
+                                        <span class="pmt-label">QRPh</span>
                                     </label>
                                     <label class="pmt-option" onclick="document.getElementById('pmtMaya').checked=true; onPmtMethodChange()">
                                         <input type="radio" name="pmtMethod" id="pmtMaya" value="maya" onchange="onPmtMethodChange()">
                                         <span class="pmt-icon"><i class="bi bi-wallet2"></i></span>
                                         <span class="pmt-label">Maya</span>
                                     </label>
-                                    <label class="pmt-option" onclick="document.getElementById('pmtCreditCard').checked=true; onPmtMethodChange()">
-                                        <input type="radio" name="pmtMethod" id="pmtCreditCard" value="credit_card" onchange="onPmtMethodChange()">
-                                        <span class="pmt-icon"><i class="bi bi-credit-card-2-front"></i></span>
-                                        <span class="pmt-label">Credit Card</span>
-                                    </label>
-                                    <label class="pmt-option" onclick="document.getElementById('pmtDebitCard').checked=true; onPmtMethodChange()">
-                                        <input type="radio" name="pmtMethod" id="pmtDebitCard" value="debit_card" onchange="onPmtMethodChange()">
-                                        <span class="pmt-icon"><i class="bi bi-credit-card-2-back"></i></span>
-                                        <span class="pmt-label">Debit Card</span>
-                                    </label>
                                 </div>
                             </div>
+                        </div>
+                        <div class="pmt-maya-note" id="pmtMayaNote" style="display:none;">
+                            <i class="bi bi-shield-lock"></i>
+                            <span id="pmtMayaNoteText">Choose QRPh or sign in securely on Maya. Your Maya credentials are never entered in the POS.</span>
+                        </div>
+                        <div class="maya-payment-type" id="mayaPaymentTypeSection" style="display:none;" role="radiogroup" aria-label="Maya payment option">
+                            <label class="maya-payment-type-option">
+                                <input type="radio" name="mayaPaymentType" value="qrph" checked>
+                                <span><strong>Scan QRPh</strong><small>Use Maya or another QRPh app</small></span>
+                            </label>
+                            <label class="maya-payment-type-option">
+                                <input type="radio" name="mayaPaymentType" value="wallet">
+                                <span><strong>Sign in to Maya</strong><small>Enter credentials on Maya’s secure page</small></span>
+                            </label>
                         </div>
                         <div class="pmt-cash-section" id="pmtCashSection">
                             <div class="pmt-cash-heading"><i class="bi bi-cash-stack"></i><span>Cash payment</span></div>
@@ -5851,10 +6859,34 @@ body.pos-page {
     </div>
 </div>
 
+<div class="modal fade" id="mayaQrModal" tabindex="-1" aria-labelledby="mayaQrTitle" data-bs-backdrop="static" data-bs-keyboard="false">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content maya-qr-content">
+            <div class="modal-header maya-qr-header">
+                <div>
+                    <h2 class="modal-title fs-5" id="mayaQrTitle"><i class="bi bi-qr-code me-2"></i>Scan Maya QRPh to pay</h2>
+                    <small class="text-muted" id="mayaQrReceipt"></small>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close QR payment"></button>
+            </div>
+            <div class="modal-body maya-qr-body">
+                <div class="maya-qr-total" id="mayaQrTotal">₱0.00</div>
+                <div class="maya-qr-frame">
+                    <div id="mayaQrCode" aria-label="Maya QRPh payment code"></div>
+                </div>
+                <p class="maya-qr-status" id="mayaQrStatus" role="status">Scan this dynamic QRPh code using GCash, Maya, or another participating QRPh banking or wallet app.</p>
+                <a class="maya-qr-link" id="mayaCheckoutLink" href="#" target="_blank" rel="noopener noreferrer">
+                    <i class="bi bi-box-arrow-up-right"></i>Open Maya QR payment page
+                </a>
+            </div>
+        </div>
+    </div>
+</div>
+
 <div class="modal fade" id="successModal" tabindex="-1" data-bs-backdrop="static" data-bs-keyboard="false">
-    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-sm">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg">
         <div class="modal-content" style="border-radius:18px;border:none;box-shadow:0 20px 60px rgba(0,0,0,0.25);overflow:hidden;">
-            <div class="modal-body" style="padding:32px 28px;text-align:center;">
+            <div class="modal-body" style="padding:28px;text-align:center;">
                 <div class="success-icon">&#10004;</div>
                 <div class="success-title">Payment Successful</div>
                 <div class="success-divider"></div>
@@ -5863,8 +6895,14 @@ body.pos-page {
                     <div class="s-detail"><span class="s-label">Transaction Date</span><span class="s-value" id="sDate">—</span></div>
                     <div class="s-detail s-detail-total"><span class="s-label">Grand Total</span><span class="s-value s-value-total" id="sTotal">₱0.00</span></div>
                 </div>
+                <div class="receipt-preview-wrap">
+                    <div class="receipt-preview-heading"><i class="bi bi-receipt me-2"></i>Receipt Preview</div>
+                    <div class="receipt-preview-status" id="receiptPreviewStatus" role="status">Preparing your receipt…</div>
+                    <iframe id="receiptPreview" title="Receipt preview" loading="eager"></iframe>
+                </div>
                 <div class="success-actions">
-                    <button type="button" class="modal-btn modal-btn-cancel" id="printReceiptBtn"><i class="bi bi-printer me-2"></i>Print Receipt</button>
+                    <button type="button" class="modal-btn modal-btn-cancel" id="printReceiptBtn" disabled><i class="bi bi-printer me-2"></i>Print Receipt</button>
+                    <button type="button" class="modal-btn modal-btn-cancel" id="downloadReceiptBtn" disabled><i class="bi bi-download me-2"></i>Download Receipt</button>
                     <button type="button" class="modal-btn modal-btn-primary" id="newOrderBtn"><i class="bi bi-cart-plus me-2"></i>New Order</button>
                 </div>
             </div>
@@ -6082,6 +7120,35 @@ body.pos-page {
 .success-actions .modal-btn {
     flex: 1;
 }
+.receipt-preview-wrap {
+    position: relative;
+    margin-top: 20px;
+    padding: 12px;
+    border: 1px solid #ede5db;
+    border-radius: 14px;
+    background: #faf5ef;
+    text-align: left;
+}
+.receipt-preview-heading {
+    margin-bottom: 10px;
+    color: #5d4037;
+    font-size: 13px;
+    font-weight: 700;
+}
+.receipt-preview-status {
+    padding: 12px;
+    color: #8b7d6b;
+    font-size: 12px;
+    text-align: center;
+}
+#receiptPreview {
+    display: block;
+    width: 100%;
+    height: 360px;
+    border: 1px solid #e8dfd4;
+    border-radius: 8px;
+    background: #fff;
+}
 
 .view-row {
     display: flex;
@@ -6147,6 +7214,14 @@ body.pos-page {
 
     .success-actions .modal-btn {
         width: 100%;
+    }
+
+    #successModal .modal-body {
+        padding: 20px 16px !important;
+    }
+
+    #receiptPreview {
+        height: 320px;
     }
 }
 
@@ -6480,6 +7555,162 @@ body.pos-page {
         border-radius: 18px;
         background: linear-gradient(120deg, #fbf3e8, #fffaf3);
         box-shadow: 0 4px 12px rgba(90,55,25,.035);
+    }
+
+    #paymentModal .pmt-maya-note {
+        align-items: flex-start;
+        gap: 9px;
+        padding: 12px 14px;
+        border: 1px solid #e8d8c3;
+        border-radius: 14px;
+        background: #fff8eb;
+        color: #705b48;
+        font-family: 'Poppins', sans-serif;
+        font-size: 11px;
+        line-height: 1.55;
+    }
+
+    #paymentModal .pmt-maya-note i {
+        flex: 0 0 auto;
+        margin-top: 1px;
+        color: #8e592f;
+        font-size: 15px;
+    }
+
+    #mayaQrModal .maya-qr-content {
+        overflow: hidden;
+        border: 1px solid #eadfce;
+        border-radius: 24px;
+        background: #fffdf9;
+        box-shadow: 0 24px 70px rgba(42, 27, 16, .28);
+        font-family: 'Poppins', sans-serif;
+    }
+
+    #mayaQrModal .maya-qr-header {
+        padding: 18px 22px;
+        border-bottom: 1px solid #eee5da;
+        background: linear-gradient(115deg, #f8eddd, #fffaf2 62%, #fffdf9);
+    }
+
+    #mayaQrModal .maya-qr-body {
+        display: grid;
+        justify-items: center;
+        gap: 14px;
+        padding: 24px;
+        text-align: center;
+    }
+
+    #mayaQrModal .maya-qr-frame {
+        display: grid;
+        width: min(280px, 75vw);
+        aspect-ratio: 1;
+        place-items: center;
+        padding: 12px;
+        border: 1px solid #eadfce;
+        border-radius: 18px;
+        background: #fff;
+        box-shadow: 0 8px 24px rgba(82, 57, 34, .1);
+    }
+
+    #mayaQrModal #mayaQrCode {
+        display: grid;
+        width: 100%;
+        height: 100%;
+        place-items: center;
+    }
+
+    #mayaQrModal #mayaQrCode img,
+    #mayaQrModal #mayaQrCode canvas {
+        display: block;
+        max-width: 100%;
+        max-height: 100%;
+    }
+
+    #mayaQrModal .maya-qr-status {
+        max-width: 440px;
+        margin: 0;
+        color: #705b48;
+        font-size: 13px;
+        line-height: 1.6;
+    }
+
+    #mayaQrModal .maya-qr-total {
+        color: #493627;
+        font-size: 24px;
+        font-weight: 700;
+    }
+
+    #mayaQrModal .maya-qr-link {
+        display: inline-flex;
+        min-height: 46px;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 10px 18px;
+        border: 0;
+        border-radius: 13px;
+        background: linear-gradient(115deg, #e5c59b, #d2a779 48%, #bd8f60);
+        color: #493627;
+        font-size: 13px;
+        font-weight: 700;
+        text-decoration: none;
+    }
+
+    #mayaQrModal .maya-qr-link:hover {
+        color: #493627;
+        background: linear-gradient(115deg, #edd4af, #dfb98e 48%, #c99b6d);
+    }
+
+    #paymentModal .maya-payment-type {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 9px;
+        margin-top: 12px;
+    }
+
+    #paymentModal .maya-payment-type-option {
+        display: flex;
+        min-height: 62px;
+        align-items: center;
+        gap: 9px;
+        padding: 10px 12px;
+        border: 1px solid #e8dccb;
+        border-radius: 14px;
+        background: #fffdf9;
+        color: #624c38;
+        cursor: pointer;
+    }
+
+    #paymentModal .maya-payment-type-option:has(input:checked) {
+        border-color: #b98c5d;
+        background: #fbf1e4;
+        box-shadow: 0 0 0 2px rgba(185, 140, 93, .12);
+    }
+
+    #paymentModal .maya-payment-type-option input {
+        accent-color: #805331;
+    }
+
+    #paymentModal .maya-payment-type-option strong,
+    #paymentModal .maya-payment-type-option small {
+        display: block;
+    }
+
+    #paymentModal .maya-payment-type-option strong {
+        font-size: 11px;
+    }
+
+    #paymentModal .maya-payment-type-option small {
+        margin-top: 2px;
+        color: #8a7562;
+        font-size: 9px;
+        line-height: 1.35;
+    }
+
+    @media (max-width: 400px) {
+        #paymentModal .maya-payment-type {
+            grid-template-columns: minmax(0, 1fr);
+        }
     }
 
     #paymentModal .pmt-cash-heading {
@@ -7158,6 +8389,7 @@ body.pos-page {
     </style>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU" crossorigin="anonymous"></script>
 <script>
 let cart = [];
 const availableDiscounts = <?php echo json_encode($posDiscounts, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
@@ -7221,6 +8453,7 @@ let modalProductName = '';
 let modalProductPrice = 0;
 let modalQtyVal = 1;
 let modalEditIndex = null;
+let modalIsDrink = false;
 const addonNamesById = {
     addon_extra_shot: 'Extra Shot',
     addon_vanilla: 'Vanilla Syrup',
@@ -7259,6 +8492,7 @@ function openCustomizationModal(id, name, price, editIndex) {
     modalProductPrice = price;
     modalQtyVal = 1;
     modalEditIndex = editIndex != null ? editIndex : null;
+    modalIsDrink = false;
 
     document.getElementById('modalProductName').textContent = name;
     document.getElementById('modalProductPrice').textContent = '₱' + price.toFixed(2);
@@ -7278,6 +8512,7 @@ function openCustomizationModal(id, name, price, editIndex) {
     let catName = '';
     if (card) {
         catName = card.dataset.categoryName || '';
+        modalIsDrink = card.dataset.isDrink === '1';
         const img = card.querySelector('.img-wrap img');
         const imgWrap = document.getElementById('modalProductImg');
         if (img) {
@@ -7287,6 +8522,14 @@ function openCustomizationModal(id, name, price, editIndex) {
         }
     }
     document.getElementById('modalCategoryBadge').textContent = catName || 'Product';
+    document.getElementById('drinkOptions').hidden = !modalIsDrink;
+    document.getElementById('drinkAddonsSection').hidden = !modalIsDrink;
+    document.getElementById('osAddonsRow').hidden = !modalIsDrink;
+    document.getElementById('customizeModalTitle').innerHTML = modalIsDrink
+        ? '<i class="bi bi-cup-hot"></i>Customize your drink'
+        : '<i class="bi bi-bag-heart"></i>Customize your order';
+    document.querySelector('.customize-kicker').textContent = modalIsDrink ? 'YOUR CUP, YOUR WAY' : 'MADE FRESH FOR YOU';
+    document.querySelector('.customize-subtitle').textContent = modalIsDrink ? 'Make it a little more you.' : 'Add a quantity and any special instructions.';
 
     if (editIndex != null && cart[editIndex]) {
         const item = cart[editIndex];
@@ -7359,15 +8602,15 @@ function collectModalSelections() {
             addonTotal += (parseFloat(card.dataset.price) || 0) * quantity;
         }
     });
-    const sizePrice = parseFloat(size ? size.dataset.price : 0) || 0;
+    const sizePrice = modalIsDrink ? (parseFloat(size ? size.dataset.price : 0) || 0) : 0;
     return {
-        size: size ? size.value : 'small',
+        size: modalIsDrink ? (size ? size.value : 'small') : null,
         sizePrice: sizePrice,
-        temp: temp ? temp.value : 'hot',
-        sugar: sugar ? sugar.value : '50%',
-        ice: ice ? ice.value : 'regular',
-        addons: addons,
-        addonTotal: addonTotal,
+        temp: modalIsDrink ? (temp ? temp.value : 'hot') : null,
+        sugar: modalIsDrink ? (sugar ? sugar.value : '50%') : null,
+        ice: modalIsDrink ? (ice ? ice.value : 'regular') : null,
+        addons: modalIsDrink ? addons : [],
+        addonTotal: modalIsDrink ? addonTotal : 0,
         instructions: document.getElementById('modalInstructions').value
     };
 }
@@ -7379,15 +8622,17 @@ function modalQtyChange(delta) {
 }
 
 function updateModalTotal() {
-    const sizeEl = document.querySelector('.size-opt:checked');
+    const sizeEl = modalIsDrink ? document.querySelector('.size-opt:checked') : null;
     const sizePrice = parseFloat(sizeEl ? sizeEl.dataset.price : 0) || 0;
     const baseTotal = modalProductPrice * modalQtyVal;
     const sizeTotal = sizePrice * modalQtyVal;
     let addonTotal = 0;
-    document.querySelectorAll('#modalAddons .addon-card').forEach(card => {
-        const quantity = parseInt(card.dataset.quantity, 10) || 0;
-        addonTotal += (parseFloat(card.dataset.price) || 0) * quantity;
-    });
+    if (modalIsDrink) {
+        document.querySelectorAll('#modalAddons .addon-card').forEach(card => {
+            const quantity = parseInt(card.dataset.quantity, 10) || 0;
+            addonTotal += (parseFloat(card.dataset.price) || 0) * quantity;
+        });
+    }
     addonTotal *= modalQtyVal;
     const grandTotal = baseTotal + sizeTotal + addonTotal;
     document.getElementById('modalTotal').textContent = '₱' + grandTotal.toFixed(2);
@@ -7406,6 +8651,7 @@ document.getElementById('modalAddBtn').addEventListener('click', function() {
         return {
             id: modalProductId,
             name: modalProductName,
+            isDrink: modalIsDrink,
             basePrice: modalProductPrice,
             sizePrice: sel.sizePrice,
             addonTotal: sel.addonTotal,
@@ -7452,6 +8698,9 @@ document.getElementById('modalAddBtn').addEventListener('click', function() {
 function openViewModal(index) {
     const item = cart[index];
     if (!item) return;
+    document.querySelectorAll('#viewDetailsBody .drink-only-detail').forEach(row => {
+        row.hidden = !item.isDrink;
+    });
 
     const card = document.querySelector(`.product-card[data-id="${item.id}"]`);
     const imgWrap = document.getElementById('viewProductImg');
@@ -7498,7 +8747,8 @@ function addToCart(id, name, price) {
     if (existing) {
         existing.qty++;
     } else {
-        cart.push({ id, name, basePrice: price, sizePrice: 0, addonTotal: 0, price: price, qty: 1 });
+        const card = document.querySelector(`.product-card[data-id="${id}"]`);
+        cart.push({ id, name, isDrink: !!card && card.dataset.isDrink === '1', basePrice: price, sizePrice: 0, addonTotal: 0, price: price, qty: 1 });
     }
     renderCart();
 
@@ -7547,12 +8797,14 @@ function renderCart() {
     cart.forEach((item, i) => {
         const lineTotal = item.price * item.qty;
         const details = [];
-        if (item.size) details.push(item.size.charAt(0).toUpperCase() + item.size.slice(1));
-        if (item.temp) details.push(item.temp.charAt(0).toUpperCase() + item.temp.slice(1));
-        if (item.sugar) details.push('Sugar: ' + item.sugar);
-        if (item.ice) details.push('Ice: ' + item.ice.replace('none','No').replace('less','Less').replace('regular','Regular').replace('extra','Extra'));
-        const addonCount = countAddonSelections(item.addons);
-        if (addonCount) details.push('+' + addonCount + ' add-on' + (addonCount > 1 ? 's' : ''));
+        if (item.isDrink) {
+            if (item.size) details.push(item.size.charAt(0).toUpperCase() + item.size.slice(1));
+            if (item.temp) details.push(item.temp.charAt(0).toUpperCase() + item.temp.slice(1));
+            if (item.sugar) details.push('Sugar: ' + item.sugar);
+            if (item.ice) details.push('Ice: ' + item.ice.replace('none','No').replace('less','Less').replace('regular','Regular').replace('extra','Extra'));
+            const addonCount = countAddonSelections(item.addons);
+            if (addonCount) details.push('+' + addonCount + ' add-on' + (addonCount > 1 ? 's' : ''));
+        }
         html += `
             <div class="cart-item">
                 <button class="remove-btn" onclick="removeFromCart(${i})" title="Remove"><i class="bi bi-x"></i></button>
@@ -7590,6 +8842,12 @@ function updateSummary() {
 
 function buildReviewCardHtml(item, i, getImgFn, sizeLbl, tempLbl, iceLbl) {
     const addons = describeAddonSelections(item.addons);
+    const drinkDetails = item.isDrink ? `
+                        <span class="rc-label">Size</span><span class="rc-value">${sizeLbl[item.size] || item.size}</span>
+                        <span class="rc-label">Temperature</span><span class="rc-value">${tempLbl[item.temp] || item.temp}</span>
+                        <span class="rc-label">Sugar Level</span><span class="rc-value">${item.sugar}</span>
+                        <span class="rc-label">Ice Level</span><span class="rc-value">${iceLbl[item.ice] || item.ice}</span>
+                        <span class="rc-label">Add-ons</span><span class="rc-value">${addons.length ? addons.join(', ') : 'None'}</span>` : '';
     return `
         <div class="review-card">
             <div class="review-card-body">
@@ -7597,11 +8855,7 @@ function buildReviewCardHtml(item, i, getImgFn, sizeLbl, tempLbl, iceLbl) {
                 <div class="review-card-info">
                     <div class="review-card-name">${item.name}</div>
                     <div class="review-card-grid">
-                        <span class="rc-label">Size</span><span class="rc-value">${sizeLbl[item.size] || item.size}</span>
-                        <span class="rc-label">Temperature</span><span class="rc-value">${tempLbl[item.temp] || item.temp}</span>
-                        <span class="rc-label">Sugar Level</span><span class="rc-value">${item.sugar}</span>
-                        <span class="rc-label">Ice Level</span><span class="rc-value">${iceLbl[item.ice] || item.ice}</span>
-                        <span class="rc-label">Add-ons</span><span class="rc-value">${addons.length ? addons.join(', ') : 'None'}</span>
+                        ${drinkDetails}
                     </div>
                 </div>
             </div>
@@ -7854,6 +9108,7 @@ document.getElementById('reviewProceedBtn').addEventListener('click', function()
     document.getElementById('pmtGrandTotalDisplay').textContent = '₱' + grandTotal.toFixed(2);
     document.getElementById('cashReceived').value = '';
     document.getElementById('changeDisplay').textContent = '₱0.00';
+    onPmtMethodChange();
 
     const reviewModal = bootstrap.Modal.getInstance(document.getElementById('reviewModal'));
     if (reviewModal) reviewModal.hide();
@@ -7863,12 +9118,23 @@ document.getElementById('reviewProceedBtn').addEventListener('click', function()
 
 function onPmtMethodChange() {
     const cash = document.getElementById('pmtCash').checked;
+    const maya = document.getElementById('pmtMaya').checked;
+    const mayaType = document.querySelector('input[name="mayaPaymentType"]:checked')?.value || 'qrph';
     document.getElementById('pmtCashSection').style.display = cash ? 'block' : 'none';
+    document.getElementById('pmtMayaNote').style.display = maya ? 'flex' : 'none';
+    document.getElementById('mayaPaymentTypeSection').style.display = maya ? 'grid' : 'none';
+    document.getElementById('pmtMayaNoteText').textContent = mayaType === 'wallet'
+        ? 'You’ll continue to Maya’s secure sign-in page. Enter credentials on Maya only; the POS never sees or stores them.'
+        : 'Scan the dynamic QRPh code with Maya or another participating QRPh banking or wallet app.';
     if (!cash) {
         document.getElementById('cashReceived').value = '';
         document.getElementById('changeDisplay').textContent = '₱0.00';
     }
 }
+
+document.querySelectorAll('input[name="mayaPaymentType"]').forEach(input => {
+    input.addEventListener('change', onPmtMethodChange);
+});
 
 function onCashReceivedChange() {
     const gtEl = document.getElementById('pmtGrandTotal');
@@ -7877,6 +9143,130 @@ function onCashReceivedChange() {
     const change = Math.max(0, received - grandTotal);
     document.getElementById('changeDisplay').textContent = '₱' + change.toFixed(2);
 }
+
+let mayaPaymentPollTimer = null;
+let mayaStatusRequestInFlight = false;
+
+function showMayaQrPayment(result) {
+    const qrContainer = document.getElementById('mayaQrCode');
+    const qrStatus = document.getElementById('mayaQrStatus');
+    const checkoutLink = document.getElementById('mayaCheckoutLink');
+    const qrModalElement = document.getElementById('mayaQrModal');
+    const paymentModalElement = document.getElementById('paymentModal');
+    const qrCodeBody = result.qr_code_body;
+    const paymentPageUrl = result.payment_url;
+
+    qrContainer.replaceChildren();
+    document.getElementById('mayaQrTotal').textContent = formatMoney(result.grand_total);
+    document.getElementById('mayaQrReceipt').textContent = result.receipt_number || '';
+    checkoutLink.href = paymentPageUrl;
+    checkoutLink.style.display = 'inline-flex';
+    qrStatus.textContent = 'Scan this dynamic QRPh code using GCash, Maya, or another participating QRPh banking or wallet app.';
+
+    if (typeof QRCode === 'function' && typeof qrCodeBody === 'string' && qrCodeBody.length > 0) {
+        try {
+            new QRCode(qrContainer, {
+                text: qrCodeBody,
+                width: 240,
+                height: 240,
+                colorDark: '#26170f',
+                colorLight: '#ffffff',
+                correctLevel: QRCode.CorrectLevel.M
+            });
+        } catch (error) {
+            console.error('Could not render the Maya QRPh payload.', error);
+            qrStatus.textContent = 'The QRPh code could not be rendered. Use the Maya payment page button below.';
+        }
+    } else {
+        qrStatus.textContent = 'The QRPh payload is unavailable. Use the Maya payment page button below.';
+    }
+
+    const openQrModal = () => bootstrap.Modal.getOrCreateInstance(qrModalElement).show();
+    const paymentModal = bootstrap.Modal.getInstance(paymentModalElement);
+    if (paymentModalElement.classList.contains('show') && paymentModal) {
+        paymentModalElement.addEventListener('hidden.bs.modal', openQrModal, { once: true });
+        paymentModal.hide();
+    } else {
+        openQrModal();
+    }
+
+    if (mayaPaymentPollTimer) clearInterval(mayaPaymentPollTimer);
+    const checkPayment = async () => {
+        if (mayaStatusRequestInFlight) return;
+        mayaStatusRequestInFlight = true;
+        try {
+            const response = await fetch('pos.php?action=maya_status&order_id=' + encodeURIComponent(result.order_id), {
+                headers: { 'Accept': 'application/json' }
+            });
+            const payment = await response.json();
+            if (!response.ok || !payment.success) {
+                throw new Error(payment.error || 'Unable to check Maya payment status.');
+            }
+            if (payment.payment_status === 'paid') {
+                clearInterval(mayaPaymentPollTimer);
+                mayaPaymentPollTimer = null;
+                document.getElementById('sReceipt').textContent = payment.receipt_number || result.receipt_number;
+                document.getElementById('sDate').textContent = new Date().toLocaleString('en-PH');
+                document.getElementById('sTotal').textContent = formatMoney(payment.total);
+                showReceiptPreview(payment.order_id);
+                bootstrap.Modal.getInstance(qrModalElement)?.hide();
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('successModal')).show();
+            } else if (payment.payment_status === 'failed') {
+                clearInterval(mayaPaymentPollTimer);
+                mayaPaymentPollTimer = null;
+                qrStatus.textContent = 'Maya did not complete this payment. Please close this window and place the order again.';
+                checkoutLink.style.display = 'none';
+            }
+        } catch (error) {
+            console.error('Could not check Maya payment status.', error);
+            qrStatus.textContent = 'Waiting for Maya payment confirmation. Keep this screen open, or open the Maya payment page.';
+        } finally {
+            mayaStatusRequestInFlight = false;
+        }
+    };
+    checkPayment();
+    mayaPaymentPollTimer = setInterval(checkPayment, 10000);
+}
+
+function showReceiptPreview(orderId) {
+    const receiptId = String(orderId || '');
+    const frame = document.getElementById('receiptPreview');
+    const status = document.getElementById('receiptPreviewStatus');
+    const printButton = document.getElementById('printReceiptBtn');
+    const downloadButton = document.getElementById('downloadReceiptBtn');
+    if (!/^\d+$/.test(receiptId) || Number(receiptId) < 1) {
+        status.textContent = 'Could not load the receipt for this order.';
+        printButton.disabled = true;
+        downloadButton.disabled = true;
+        return;
+    }
+
+    frame.dataset.orderId = receiptId;
+    frame.dataset.ready = 'false';
+    status.hidden = false;
+    status.textContent = 'Preparing your receipt…';
+    printButton.dataset.orderId = receiptId;
+    downloadButton.dataset.orderId = receiptId;
+    printButton.disabled = true;
+    downloadButton.disabled = true;
+    frame.src = 'receipt.php?order_id=' + encodeURIComponent(receiptId);
+}
+
+document.getElementById('receiptPreview').addEventListener('load', function() {
+    if (!this.dataset.orderId) return;
+    const bodyText = this.contentDocument?.body?.innerText || '';
+    if (/Order not found|No order specified/.test(bodyText)) {
+        document.getElementById('receiptPreviewStatus').textContent = 'The receipt could not be found.';
+        document.getElementById('receiptPreviewStatus').hidden = false;
+        document.getElementById('printReceiptBtn').disabled = true;
+        document.getElementById('downloadReceiptBtn').disabled = true;
+        return;
+    }
+    this.dataset.ready = 'true';
+    document.getElementById('receiptPreviewStatus').hidden = true;
+    document.getElementById('printReceiptBtn').disabled = false;
+    document.getElementById('downloadReceiptBtn').disabled = false;
+});
 
 document.getElementById('processPaymentBtn').addEventListener('click', function() {
     const btn = this;
@@ -7916,6 +9306,7 @@ document.getElementById('processPaymentBtn').addEventListener('click', function(
             items: items,
             customer_name: customerName,
             payment_method: pmtMethod ? pmtMethod.value : 'cash',
+            maya_payment_type: document.querySelector('input[name="mayaPaymentType"]:checked')?.value || 'qrph',
             cash_received: cashReceived || null,
             change_due: changeDue || null,
             discount_mode: preview.selectionMode,
@@ -7928,19 +9319,24 @@ document.getElementById('processPaymentBtn').addEventListener('click', function(
     .then(res => res.json())
     .then(result => {
         if (result.success) {
+            if (result.maya_payment_type === 'wallet' && result.payment_url) {
+                window.location.assign(result.payment_url);
+                return;
+            }
+            if (result.payment_url && result.qr_code_body) {
+                showMayaQrPayment(result);
+                return;
+            }
+
             document.getElementById('sReceipt').textContent = result.receipt_number || receiptNum;
             document.getElementById('sDate').textContent = dateStr;
             document.getElementById('sTotal').textContent = formatMoney(result.grand_total);
+            showReceiptPreview(result.order_id);
 
             const pmtModal = bootstrap.Modal.getInstance(document.getElementById('paymentModal'));
             if (pmtModal) pmtModal.hide();
             const successModal = new bootstrap.Modal(document.getElementById('successModal'));
             successModal.show();
-
-            const printWindow = window.open('receipt.php?order_id=' + result.order_id, '_blank', 'width=400,height=600');
-            if (printWindow) {
-                printWindow.focus();
-            }
         } else {
             alert('Error saving order: ' + (result.error || 'Unknown error'));
         }
@@ -7957,6 +9353,12 @@ document.getElementById('processPaymentBtn').addEventListener('click', function(
 document.getElementById('newOrderBtn').addEventListener('click', function() {
     cart = [];
     discountState = { type: 'none', promoCode: '' };
+    const receiptFrame = document.getElementById('receiptPreview');
+    receiptFrame.removeAttribute('src');
+    delete receiptFrame.dataset.orderId;
+    delete receiptFrame.dataset.ready;
+    document.getElementById('printReceiptBtn').disabled = true;
+    document.getElementById('downloadReceiptBtn').disabled = true;
     renderCart();
     const successModal = bootstrap.Modal.getInstance(document.getElementById('successModal'));
     if (successModal) successModal.hide();
@@ -7965,6 +9367,45 @@ document.getElementById('newOrderBtn').addEventListener('click', function() {
 });
 
 document.getElementById('printReceiptBtn').addEventListener('click', function() {
+    const frame = document.getElementById('receiptPreview');
+    if (!this.dataset.orderId || frame.dataset.ready !== 'true' || !frame.contentWindow) return;
+    frame.contentWindow.focus();
+    frame.contentWindow.print();
+});
+
+document.getElementById('downloadReceiptBtn').addEventListener('click', async function() {
+    const orderId = this.dataset.orderId;
+    if (!orderId) return;
+
+    this.disabled = true;
+    try {
+        const response = await fetch('receipt.php?order_id=' + encodeURIComponent(orderId), {
+            headers: { 'Accept': 'text/html' },
+            credentials: 'same-origin'
+        });
+        if (!response.ok) {
+            throw new Error('Receipt download failed. Please try again.');
+        }
+        const receiptHtml = await response.text();
+        if (/Order not found|No order specified/.test(receiptHtml)) {
+            throw new Error('The receipt could not be found.');
+        }
+
+        const receiptNumber = document.getElementById('sReceipt').textContent.trim();
+        const safeReceiptNumber = receiptNumber.replace(/[^a-zA-Z0-9_-]/g, '-') || orderId;
+        const receiptUrl = URL.createObjectURL(new Blob([receiptHtml], { type: 'text/html;charset=utf-8' }));
+        const downloadLink = document.createElement('a');
+        downloadLink.href = receiptUrl;
+        downloadLink.download = 'Brew-Bean-Receipt-' + safeReceiptNumber + '.html';
+        document.body.appendChild(downloadLink);
+        downloadLink.click();
+        downloadLink.remove();
+        setTimeout(() => URL.revokeObjectURL(receiptUrl), 1000);
+    } catch (error) {
+        alert(error.message || 'Could not download the receipt.');
+    } finally {
+        this.disabled = false;
+    }
 });
 
 let reopenReviewModal = false;
@@ -8155,6 +9596,25 @@ function toggleHistCollapse(card) {
     }
 }
 </script>
+
+<?php if ($mayaReturnNotice !== null): ?>
+<script>
+(() => {
+    const result = <?php echo json_encode($mayaReturnNotice, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+    window.history.replaceState({}, document.title, 'pos.php');
+    if (!result.success) {
+        window.alert(result.message);
+        return;
+    }
+
+    document.getElementById('sReceipt').textContent = result.receipt_number;
+    document.getElementById('sDate').textContent = new Date().toLocaleString('en-PH');
+    document.getElementById('sTotal').textContent = formatMoney(result.total);
+    showReceiptPreview(result.order_id);
+    new bootstrap.Modal(document.getElementById('successModal')).show();
+})();
+</script>
+<?php endif; ?>
 
 <script>
 window.__POS_POUR_ITEMS__ = <?php echo json_encode($posPourProducts, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;

@@ -307,7 +307,7 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                                     <td><span class="customer-order-id">#<?= (int) $order['order_id'] ?></span></td>
                                     <td><?= customerDetailDate($order['created_at'], true) ?></td>
                                     <td><?= (int) $order['item_count'] ?> item<?= (int) $order['item_count'] === 1 ? '' : 's' ?></td>
-                                    <td><?= $order['payment_method'] !== null && $order['payment_method'] !== '' ? htmlspecialchars(ucfirst($order['payment_method'])) : '—' ?></td>
+                                    <td><?= $order['payment_method'] !== null && $order['payment_method'] !== '' ? htmlspecialchars(strtolower((string) $order['payment_method']) === 'qrph' ? 'QRPh' : ucfirst($order['payment_method'])) : '—' ?></td>
                                     <td><?= $order['receipt_number'] !== null && $order['receipt_number'] !== '' ? htmlspecialchars($order['receipt_number']) : '—' ?></td>
                                     <td><span class="badge <?= $badgeClass ?>"><?= htmlspecialchars($statusLabels[$orderStatus] ?? ucfirst((string) $orderStatus)) ?></span></td>
                                     <td>₱<?= number_format((float) $order['total_amount'], 2) ?></td>
