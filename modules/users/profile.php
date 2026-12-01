@@ -39,25 +39,6 @@ function pullProfileNotice(): ?array
     return is_array($notice) ? $notice : ['message' => (string) $notice, 'type' => 'success'];
 }
 
-function profilePasswordRequirements(string $password): array
-{
-    return [
-        'length' => strlen($password) >= 8,
-        'upper' => (bool) preg_match('/[A-Z]/', $password),
-        'lower' => (bool) preg_match('/[a-z]/', $password),
-        'number' => (bool) preg_match('/[0-9]/', $password),
-        'special' => (bool) preg_match('/[^A-Za-z0-9]/', $password),
-    ];
-}
-
-function profilePasswordMeetsRequirements(string $password): bool
-{
-    foreach (profilePasswordRequirements($password) as $met) {
-        if (!$met) return false;
-    }
-    return true;
-}
-
 $userId = (int) ($_SESSION['user_id'] ?? 0);
 $stmt = $pdo->prepare('SELECT * FROM users WHERE user_id = ? LIMIT 1');
 $stmt->execute([$userId]);
@@ -154,37 +135,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect(BASE_URL . '/modules/users/profile.php');
     }
 
-    if ($action === 'change_password') {
-        $current = (string) ($_POST['current_password'] ?? '');
-        $new = (string) ($_POST['new_password'] ?? '');
-        $confirm = (string) ($_POST['confirm_password'] ?? '');
-        $errors = [];
-
-        if ($current === '' || $new === '' || $confirm === '') {
-            $errors[] = 'All password fields are required.';
-        } elseif (!password_verify($current, $user['password'])) {
-            $errors[] = 'Current password is incorrect.';
-        } elseif ($new !== $confirm) {
-            $errors[] = 'New password confirmation does not match.';
-        } elseif (!profilePasswordMeetsRequirements($new)) {
-            $errors[] = 'New password does not meet the required strength criteria.';
-        } elseif (password_verify($new, $user['password'])) {
-            $errors[] = 'New password must be different from your current password.';
-        }
-
-        if (empty($errors)) {
-            $stmt = $pdo->prepare('UPDATE users SET password = ?, must_change_password = 0 WHERE user_id = ?');
-            $stmt->execute([password_hash($new, PASSWORD_DEFAULT), $userId]);
-            session_regenerate_id(true);
-            $_SESSION['must_change_password'] = 0;
-            registerUserSession($pdo, $userId);
-            logActivity($pdo, $userId, 'password_change', 'Password changed from profile page.');
-            setProfileNotice('Password changed successfully.');
-        } else {
-            setProfileNotice(implode(' ', $errors), 'error');
-        }
-        redirect(BASE_URL . '/modules/users/profile.php');
-    }
 }
 
 $stmt = $pdo->prepare('SELECT * FROM users WHERE user_id = ? LIMIT 1');
@@ -192,25 +142,35 @@ $stmt->execute([$userId]);
 $user = $stmt->fetch();
 $notice = pullProfileNotice();
 
-$displayName = trim(implode(' ', array_filter([$user['first_name'] ?? '', $user['middle_name'] ?? '', $user['last_name'] ?? ''])));
-if ($displayName === '') $displayName = $user['full_name'] ?: $user['username'];
+$fullName = trim(implode(' ', array_filter([$user['first_name'] ?? '', $user['middle_name'] ?? '', $user['last_name'] ?? ''])));
+if ($fullName === '') $fullName = trim((string) ($user['full_name'] ?? ''));
+$displayName = $fullName !== '' ? $fullName : (string) ($user['username'] ?? '');
 $initial = strtoupper(substr($displayName !== '' ? $displayName : $user['username'], 0, 1));
 $profileImageUrl = '';
 if (!empty($user['profile_image'])) {
     $profileImageUrl = BASE_URL . '/' . ltrim($user['profile_image'], '/');
 }
+$createdAt = !empty($user['created_at']) ? new DateTimeImmutable((string) $user['created_at']) : null;
+$membershipDays = $createdAt ? max(0, (int) $createdAt->diff(new DateTimeImmutable('today'))->format('%r%a')) : null;
+$lastProfileUpdateStmt = $pdo->prepare("SELECT created_at FROM activity_logs WHERE user_id = ? AND action = 'profile_update' ORDER BY created_at DESC, log_id DESC LIMIT 1");
+$lastProfileUpdateStmt->execute([$userId]);
+$lastProfileUpdate = $lastProfileUpdateStmt->fetchColumn() ?: null;
+$activityStmt = $pdo->prepare('SELECT action, description, created_at FROM activity_logs WHERE user_id = ? ORDER BY created_at DESC, log_id DESC LIMIT 5');
+$activityStmt->execute([$userId]);
+$recentActivity = $activityStmt->fetchAll();
 
 $page_title = 'My Profile';
 require_once __DIR__ . '/../../includes/dashboard_header.php';
 ?>
 
-<div class="page-header">
-    <div class="page-header-left">
-        <h1>My Profile</h1>
-        <p>Manage your personal account information and password</p>
-        <div class="page-header-accent"></div>
+<div class="profile-page">
+    <div class="page-header profile-page-header">
+        <div class="page-header-left">
+            <h1>My Profile</h1>
+            <p>Your account overview, personal details, and recent activity</p>
+            <div class="page-header-accent"></div>
+        </div>
     </div>
-</div>
 
 <?php if ($notice): ?>
     <div class="flash-message <?= ($notice['type'] ?? 'success') === 'error' ? 'error' : 'success' ?>">
@@ -225,184 +185,114 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
     </div>
 <?php endif; ?>
 
-<div class="profile-grid">
-    <div class="card profile-overview-card">
-        <div class="card-body" style="text-align:center;padding:28px 24px;">
-            <div class="profile-avatar-wrap">
+    <section class="card account-profile-hero" aria-label="Profile overview">
+        <div class="account-profile-main">
+            <div class="account-profile-avatar">
                 <?php if ($profileImageUrl): ?>
-                    <img src="<?= htmlspecialchars($profileImageUrl) ?>" alt="Profile picture" class="profile-avatar-img">
+                    <img src="<?= htmlspecialchars($profileImageUrl) ?>" alt="Profile picture">
                 <?php else: ?>
-                    <div class="profile-avatar-fallback"><?= htmlspecialchars($initial) ?></div>
+                    <span><?= htmlspecialchars($initial) ?></span>
                 <?php endif; ?>
             </div>
-            <h2 style="margin:14px 0 4px;font-size:22px;"><?= htmlspecialchars($displayName) ?></h2>
-            <p class="supplier-meta" style="margin-bottom:10px;">@<?= htmlspecialchars($user['username']) ?></p>
-            <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-bottom:14px;">
-                <span class="badge <?= $user['role'] === 'admin' ? 'badge-admin' : ($user['role'] === 'manager' ? 'badge-pending' : 'badge-instock') ?>"><?= htmlspecialchars(ucfirst($user['role'])) ?></span>
-                <span class="badge <?= $user['status'] === 'active' ? 'badge-instock' : 'badge-inactive' ?>"><?= htmlspecialchars(ucfirst($user['status'])) ?></span>
+            <div class="account-profile-copy">
+                <span class="account-eyebrow">BREW &amp; BEAN ACCOUNT</span>
+                <h2><?= htmlspecialchars($displayName) ?></h2>
+                <p>@<?= htmlspecialchars($user['username'] ?: 'Not provided') ?></p>
+                <p><?= htmlspecialchars($user['email'] ?: 'Not provided') ?></p>
             </div>
-            <p class="supplier-meta" style="margin-bottom:16px;"><?= htmlspecialchars($user['email']) ?></p>
-            <button type="button" class="btn-primary" id="toggleEditProfileBtn" style="width:auto;">Edit Profile</button>
         </div>
-    </div>
-
-    <div class="card profile-details-card">
-        <div class="card-header"><div class="card-header-left"><h2>Account Information</h2></div></div>
-        <div class="card-body">
-            <div class="profile-info-grid">
-                <div class="profile-info-item"><span class="profile-info-label">User ID</span><span class="profile-info-value">#<?= (int) $user['user_id'] ?></span></div>
-                <div class="profile-info-item"><span class="profile-info-label">Username</span><span class="profile-info-value"><?= htmlspecialchars($user['username']) ?></span></div>
-                <div class="profile-info-item"><span class="profile-info-label">Assigned Role</span><span class="profile-info-value"><?= htmlspecialchars(ucfirst($user['role'])) ?></span></div>
-                <div class="profile-info-item"><span class="profile-info-label">Account Status</span><span class="profile-info-value"><?= htmlspecialchars(ucfirst($user['status'])) ?></span></div>
-                <div class="profile-info-item"><span class="profile-info-label">Account Created</span><span class="profile-info-value"><?= $user['created_at'] ? date('M j, Y g:i A', strtotime($user['created_at'])) : '—' ?></span></div>
-                <div class="profile-info-item"><span class="profile-info-label">Last Login</span><span class="profile-info-value"><?= !empty($user['last_login']) ? date('M j, Y g:i A', strtotime($user['last_login'])) : 'Not tracked yet' ?></span></div>
+        <div class="account-profile-meta">
+            <div class="account-profile-badges">
+                <span class="account-role-badge"><?= htmlspecialchars(ucfirst((string) ($user['role'] ?? 'Unknown'))) ?></span>
+                <span class="account-status-badge <?= ($user['status'] ?? '') === 'active' ? 'is-active' : 'is-inactive' ?>">
+                    <span class="account-status-dot"></span>
+                    <?= htmlspecialchars(ucfirst((string) ($user['status'] ?? 'Unknown'))) ?>
+                </span>
             </div>
-            <p class="supplier-meta" style="margin-top:14px;">Role and permissions are managed by administrators and cannot be changed here.</p>
+            <div class="account-created-note">
+                <span class="account-meta-label">Member since</span>
+                <strong><?= $createdAt ? htmlspecialchars($createdAt->format('M j, Y')) : 'Not provided' ?></strong>
+            </div>
         </div>
-    </div>
-</div>
+    </section>
 
-<div class="card card-full" id="editProfileCard" style="display:none;margin-bottom:24px;">
-    <div class="card-header"><div class="card-header-left"><h2>Personal Information</h2></div></div>
-    <div class="card-body">
-        <form method="post" action="<?= BASE_URL ?>/modules/users/profile.php" enctype="multipart/form-data" class="modal-form" style="padding:0;">
-            <?= profileCsrfField() ?>
-            <input type="hidden" name="action" value="update_profile">
-            <div class="form-grid">
-                <div class="form-group"><label for="first_name">First Name</label><input type="text" id="first_name" name="first_name" maxlength="50" value="<?= htmlspecialchars($user['first_name'] ?? '') ?>" required></div>
-                <div class="form-group"><label for="middle_name">Middle Name <span class="supplier-meta">(optional)</span></label><input type="text" id="middle_name" name="middle_name" maxlength="50" value="<?= htmlspecialchars($user['middle_name'] ?? '') ?>"></div>
-                <div class="form-group"><label for="last_name">Last Name</label><input type="text" id="last_name" name="last_name" maxlength="50" value="<?= htmlspecialchars($user['last_name'] ?? '') ?>" required></div>
-                <div class="form-group"><label for="email">Email Address</label><input type="email" id="email" name="email" maxlength="100" value="<?= htmlspecialchars($user['email'] ?? '') ?>" required></div>
-                <div class="form-group"><label for="contact_number">Contact Number</label><input type="text" id="contact_number" name="contact_number" maxlength="20" value="<?= htmlspecialchars($user['phone'] ?? '') ?>"></div>
-                <div class="form-group"><label for="profile_image">Profile Picture</label><input type="file" id="profile_image" name="profile_image" accept="image/jpeg,image/png,image/webp"><span class="supplier-meta">JPG, PNG, or WEBP. Max 2MB.</span></div>
-            </div>
-            <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px;">
-                <button type="button" class="btn-outline" id="cancelEditProfileBtn" style="width:auto;">Cancel</button>
-                <button type="submit" class="btn-primary" style="width:auto;">Save Changes</button>
-            </div>
-        </form>
-    </div>
-</div>
+    <section class="account-summary-grid" aria-label="Account summary">
+        <article class="card account-summary-card">
+            <span class="account-summary-label">Account Type</span>
+            <strong><?= htmlspecialchars(ucfirst((string) ($user['role'] ?? 'Unknown'))) ?></strong>
+            <span class="account-summary-footnote">Assigned access role</span>
+        </article>
+        <article class="card account-summary-card account-summary-status">
+            <span class="account-summary-label">Account Status</span>
+            <strong><?= htmlspecialchars(ucfirst((string) ($user['status'] ?? 'Unknown'))) ?></strong>
+            <span class="account-summary-footnote">Current account standing</span>
+        </article>
+        <article class="card account-summary-card">
+            <span class="account-summary-label">User ID</span>
+            <strong>#<?= (int) $user['user_id'] ?></strong>
+            <span class="account-summary-footnote">System account reference</span>
+        </article>
+        <article class="card account-summary-card account-summary-membership">
+            <span class="account-summary-label">Membership</span>
+            <strong><?= $membershipDays !== null && $membershipDays >= 0 ? number_format($membershipDays) . ' days' : 'Not provided' ?></strong>
+            <span class="account-summary-footnote">Since account registration</span>
+        </article>
+    </section>
 
-<div class="card card-full">
-    <div class="card-header"><div class="card-header-left"><h2>Change Password</h2></div></div>
-    <div class="card-body">
-        <form method="post" action="<?= BASE_URL ?>/modules/users/profile.php" id="profilePasswordForm" class="modal-form" style="padding:0;max-width:720px;">
-            <?= profileCsrfField() ?>
-            <input type="hidden" name="action" value="change_password">
-            <div class="form-grid">
-                <div class="form-group full">
-                    <label for="current_password">Current Password</label>
-                    <div class="input-wrapper"><input type="password" id="current_password" name="current_password" required autocomplete="current-password"><button type="button" class="toggle-password" data-toggle-password="current_password" aria-label="Show or hide password"><svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><svg class="eye-closed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="display:none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg></button></div>
-                </div>
-                <div class="form-group">
-                    <label for="new_password">New Password</label>
-                    <div class="input-wrapper"><input type="password" id="new_password" name="new_password" required minlength="8" autocomplete="new-password"><button type="button" class="toggle-password" data-toggle-password="new_password" aria-label="Show or hide password"><svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><svg class="eye-closed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="display:none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg></button></div>
-                </div>
-                <div class="form-group">
-                    <label for="confirm_password">Confirm New Password</label>
-                    <div class="input-wrapper"><input type="password" id="confirm_password" name="confirm_password" required minlength="8" autocomplete="new-password"><button type="button" class="toggle-password" data-toggle-password="confirm_password" aria-label="Show or hide password"><svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><svg class="eye-closed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="display:none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg></button></div>
+    <div class="account-profile-content">
+        <section class="card account-information-card">
+            <div class="card-header">
+                <div>
+                    <h2>Personal Information</h2>
+                    <p class="account-section-subtitle">Your profile and account details</p>
                 </div>
             </div>
-            <div class="password-strength-card" aria-live="polite" style="margin-top:14px;">
-                <div class="password-strength-header"><span>Password strength</span><span id="passwordStrengthLabel">Weak</span></div>
-                <div class="password-strength-bar"><div id="passwordStrengthFill"></div></div>
-                <ul class="password-requirements" id="passwordRequirements">
-                    <li data-rule="length"><span class="req-icon">•</span>At least 8 characters</li>
-                    <li data-rule="upper"><span class="req-icon">•</span>One uppercase letter</li>
-                    <li data-rule="lower"><span class="req-icon">•</span>One lowercase letter</li>
-                    <li data-rule="number"><span class="req-icon">•</span>One number</li>
-                    <li data-rule="special"><span class="req-icon">•</span>One special character</li>
-                </ul>
+            <div class="card-body">
+                <div class="account-information-grid">
+                    <div class="account-information-item"><span>Full Name</span><strong><?= htmlspecialchars($fullName ?: 'Not provided') ?></strong></div>
+                    <div class="account-information-item"><span>Email Address</span><strong><?= htmlspecialchars($user['email'] ?: 'Not provided') ?></strong></div>
+                    <div class="account-information-item"><span>Contact Number</span><strong><?= htmlspecialchars($user['phone'] ?: 'Not provided') ?></strong></div>
+                    <div class="account-information-item"><span>Username</span><strong><?= htmlspecialchars($user['username'] ?: 'Not provided') ?></strong></div>
+                    <div class="account-information-item"><span>User ID</span><strong>#<?= (int) $user['user_id'] ?></strong></div>
+                    <div class="account-information-item"><span>Account Role</span><strong><?= htmlspecialchars(ucfirst((string) ($user['role'] ?? 'Unknown'))) ?></strong></div>
+                    <div class="account-information-item"><span>Account Status</span><strong><?= htmlspecialchars(ucfirst((string) ($user['status'] ?? 'Unknown'))) ?></strong></div>
+                    <div class="account-information-item"><span>Account Created</span><strong><?= $createdAt ? htmlspecialchars($createdAt->format('M j, Y')) : 'Not provided' ?></strong></div>
+                    <div class="account-information-item"><span>Last Login</span><strong><?= !empty($user['last_login']) ? htmlspecialchars(date('M j, Y g:i A', strtotime($user['last_login']))) : 'Not provided' ?></strong></div>
+                </div>
             </div>
-            <div style="display:flex;justify-content:flex-end;margin-top:16px;"><button type="submit" class="btn-primary" style="width:auto;">Update Password</button></div>
-        </form>
+        </section>
+
+        <section class="card account-activity-card">
+            <div class="card-header">
+                <div>
+                    <h2>Account Activity</h2>
+                    <p class="account-section-subtitle">Recent activity recorded for your account</p>
+                </div>
+            </div>
+            <div class="account-activity-summary">
+                <div><span>Last Login</span><strong><?= !empty($user['last_login']) ? htmlspecialchars(date('M j, Y g:i A', strtotime($user['last_login']))) : 'Not provided' ?></strong></div>
+                <div><span>Last Profile Update</span><strong><?= $lastProfileUpdate ? htmlspecialchars(date('M j, Y g:i A', strtotime((string) $lastProfileUpdate))) : 'Not recorded' ?></strong></div>
+                <div><span>Account Created</span><strong><?= $createdAt ? htmlspecialchars($createdAt->format('M j, Y')) : 'Not provided' ?></strong></div>
+            </div>
+            <div class="account-recent-activity">
+                <h3>Recent Activity</h3>
+                <?php if ($recentActivity): ?>
+                    <ul>
+                        <?php foreach ($recentActivity as $activity): ?>
+                            <li>
+                                <span class="account-activity-marker"></span>
+                                <div>
+                                    <strong><?= htmlspecialchars((string) ($activity['description'] ?: ucwords(str_replace('_', ' ', (string) $activity['action'])))) ?></strong>
+                                    <time datetime="<?= htmlspecialchars((string) $activity['created_at']) ?>"><?= htmlspecialchars(date('M j, Y g:i A', strtotime((string) $activity['created_at']))) ?></time>
+                                </div>
+                            </li>
+                        <?php endforeach; ?>
+                    </ul>
+                <?php else: ?>
+                    <p class="account-activity-empty">No account activity has been recorded yet.</p>
+                <?php endif; ?>
+            </div>
+        </section>
     </div>
-</div>
-
-<style>
-.profile-grid{display:grid;grid-template-columns:320px minmax(0,1fr);gap:20px;margin-bottom:24px}
-.profile-avatar-wrap{width:112px;height:112px;margin:0 auto;border-radius:50%;overflow:hidden;background:linear-gradient(135deg,#5a3825,#8b5a2b);display:flex;align-items:center;justify-content:center;box-shadow:0 8px 24px rgba(74,44,24,.18)}
-.profile-avatar-img{width:100%;height:100%;object-fit:cover}
-.profile-avatar-fallback{color:#fff7ef;font-size:42px;font-weight:700}
-.profile-info-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-.profile-info-item{padding:14px;border:1px solid var(--border-light,#eadfce);border-radius:12px;background:#fffaf5}
-.profile-info-label{display:block;font-size:12px;color:#7a6555;margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em}
-.profile-info-value{font-weight:600;color:#3b2416;word-break:break-word}
-.password-strength-card{margin:0 0 8px;padding:14px;border:1px solid var(--border-light,#eadfce);border-radius:12px;background:#fffaf5}
-.password-strength-header{display:flex;justify-content:space-between;font-size:13px;font-weight:600;color:var(--coffee-dark,#3b2416);margin-bottom:8px}
-.password-strength-bar{height:8px;background:#efe3d3;border-radius:999px;overflow:hidden;margin-bottom:10px}
-#passwordStrengthFill{height:100%;width:0%;background:#c0392b;transition:width .2s ease,background .2s ease}
-.password-requirements{list-style:none;padding:0;margin:0;display:grid;gap:6px;font-size:13px}
-.password-requirements li{color:#b04a4a;display:flex;gap:8px;align-items:center}
-.password-requirements li.met{color:#2e7d32}
-.password-requirements .req-icon{width:16px;display:inline-flex;justify-content:center;font-weight:700}
-@media (max-width: 900px){.profile-grid{grid-template-columns:1fr}.profile-info-grid{grid-template-columns:1fr 1fr}}
-@media (max-width: 640px){.profile-info-grid{grid-template-columns:1fr}}
-</style>
-<script>
-(function () {
-    var editBtn = document.getElementById('toggleEditProfileBtn');
-    var cancelBtn = document.getElementById('cancelEditProfileBtn');
-    var editCard = document.getElementById('editProfileCard');
-    function openEdit() { if (editCard) { editCard.style.display = ''; editCard.scrollIntoView({behavior:'smooth', block:'start'}); } }
-    function closeEdit() { if (editCard) { editCard.style.display = 'none'; } }
-    if (editBtn) editBtn.addEventListener('click', openEdit);
-    if (cancelBtn) cancelBtn.addEventListener('click', closeEdit);
-
-    document.querySelectorAll('[data-toggle-password]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-            var input = document.getElementById(btn.getAttribute('data-toggle-password'));
-            if (!input) return;
-            var type = input.getAttribute('type') === 'password' ? 'text' : 'password';
-            input.setAttribute('type', type);
-            var open = btn.querySelector('.eye-open');
-            var closed = btn.querySelector('.eye-closed');
-            if (open) open.style.display = type === 'password' ? '' : 'none';
-            if (closed) closed.style.display = type === 'text' ? '' : 'none';
-        });
-    });
-
-    var password = document.getElementById('new_password');
-    var confirm = document.getElementById('confirm_password');
-    var form = document.getElementById('profilePasswordForm');
-    var fill = document.getElementById('passwordStrengthFill');
-    var label = document.getElementById('passwordStrengthLabel');
-    var reqs = {
-        length: function (v) { return v.length >= 8; },
-        upper: function (v) { return /[A-Z]/.test(v); },
-        lower: function (v) { return /[a-z]/.test(v); },
-        number: function (v) { return /[0-9]/.test(v); },
-        special: function (v) { return /[^A-Za-z0-9]/.test(v); }
-    };
-    function updateStrength() {
-        if (!password) return;
-        var v = password.value || '';
-        var met = 0;
-        Object.keys(reqs).forEach(function (key) {
-            var ok = reqs[key](v);
-            if (ok) met++;
-            var item = document.querySelector('[data-rule="' + key + '"]');
-            if (item) {
-                item.classList.toggle('met', ok);
-                var icon = item.querySelector('.req-icon');
-                if (icon) icon.textContent = ok ? '✓' : '•';
-            }
-        });
-        var pct = (met / 5) * 100;
-        if (fill) { fill.style.width = pct + '%'; fill.style.background = met <= 2 ? '#c0392b' : (met <= 4 ? '#d97706' : '#2e7d32'); }
-        if (label) { label.textContent = met <= 2 ? 'Weak' : (met <= 4 ? 'Good' : 'Strong'); label.style.color = fill ? fill.style.background : ''; }
-    }
-    if (password) { password.addEventListener('input', updateStrength); updateStrength(); }
-    if (form) {
-        form.addEventListener('submit', function (e) {
-            var v = password.value || '';
-            var allMet = Object.keys(reqs).every(function (k) { return reqs[k](v); });
-            if (!allMet) { e.preventDefault(); alert('Please meet all password requirements.'); return; }
-            if (v !== confirm.value) { e.preventDefault(); alert('Password confirmation does not match.'); }
-        });
-    }
-})();
-</script>
 
 <?php require_once __DIR__ . '/../../includes/dashboard_footer.php'; ?>

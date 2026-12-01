@@ -214,62 +214,80 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
 <?php endif; ?>
 
 <div class="settings-stack">
-    <div class="card card-full" id="security">
+    <div class="card card-full settings-section settings-security-card" id="security">
         <div class="card-header"><div class="card-header-left"><h2>Account Security</h2></div></div>
         <div class="card-body">
-            <p class="supplier-meta" style="margin-bottom:16px;">Change your password. You will remain logged in after a successful update.</p>
-            <form method="post" action="<?= BASE_URL ?>/modules/settings/settings.php" id="settingsPasswordForm" class="modal-form" style="padding:0;max-width:720px;">
+            <p class="supplier-meta settings-section-intro">Change your password. You will remain logged in after a successful update.</p>
+            <form method="post" action="<?= BASE_URL ?>/modules/settings/settings.php" id="settingsPasswordForm" class="modal-form settings-password-form">
                 <?= settingsCsrfField() ?>
                 <input type="hidden" name="action" value="change_password">
-                <div class="form-grid">
-                    <div class="form-group full"><label for="current_password">Current Password</label><div class="input-wrapper"><input type="password" id="current_password" name="current_password" required autocomplete="current-password"><button type="button" class="toggle-password" data-toggle-password="current_password" aria-label="Show or hide password"><svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><svg class="eye-closed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="display:none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg></button></div></div>
+                <div class="form-grid settings-password-grid">
+                    <div class="form-group settings-current-password"><label for="current_password">Current Password</label><div class="input-wrapper"><input type="password" id="current_password" name="current_password" required autocomplete="current-password"><button type="button" class="toggle-password" data-toggle-password="current_password" aria-label="Show or hide password"><svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><svg class="eye-closed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="display:none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg></button></div></div>
                     <div class="form-group"><label for="new_password">New Password</label><div class="input-wrapper"><input type="password" id="new_password" name="new_password" required minlength="8" autocomplete="new-password"><button type="button" class="toggle-password" data-toggle-password="new_password" aria-label="Show or hide password"><svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><svg class="eye-closed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="display:none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg></button></div></div>
                     <div class="form-group"><label for="confirm_password">Confirm New Password</label><div class="input-wrapper"><input type="password" id="confirm_password" name="confirm_password" required minlength="8" autocomplete="new-password"><button type="button" class="toggle-password" data-toggle-password="confirm_password" aria-label="Show or hide password"><svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><svg class="eye-closed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="display:none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg></button></div></div>
                 </div>
-                <div class="password-strength-card" aria-live="polite" style="margin-top:14px;"><div class="password-strength-header"><span>Password strength</span><span id="passwordStrengthLabel">Weak</span></div><div class="password-strength-bar"><div id="passwordStrengthFill"></div></div><ul class="password-requirements" id="passwordRequirements"><li data-rule="length"><span class="req-icon">•</span>At least 8 characters</li><li data-rule="upper"><span class="req-icon">•</span>One uppercase letter</li><li data-rule="lower"><span class="req-icon">•</span>One lowercase letter</li><li data-rule="number"><span class="req-icon">•</span>One number</li><li data-rule="special"><span class="req-icon">•</span>One special character</li></ul></div>
-                <div style="display:flex;justify-content:flex-end;margin-top:16px;"><button type="submit" class="btn-primary" style="width:auto;">Save Password</button></div>
+                <div class="password-strength-card settings-password-strength" aria-live="polite">
+                    <div class="password-strength-header"><span>Password strength</span><span id="passwordStrengthLabel">Weak</span></div>
+                    <div class="password-strength-bar"><div id="passwordStrengthFill"></div></div>
+                    <ul class="password-requirements" id="passwordRequirements">
+                        <li data-rule="length"><span class="req-icon">•</span>At least 8 characters</li>
+                        <li data-rule="upper"><span class="req-icon">•</span>One uppercase letter</li>
+                        <li data-rule="lower"><span class="req-icon">•</span>One lowercase letter</li>
+                        <li data-rule="number"><span class="req-icon">•</span>One number</li>
+                        <li data-rule="special"><span class="req-icon">•</span>One special character</li>
+                    </ul>
+                </div>
+                <div class="settings-form-actions"><button type="submit" class="btn-primary">Save Password</button></div>
             </form>
         </div>
     </div>
 
-    <div class="card card-full" id="activity-log">
-        <div class="card-header"><div class="card-header-left"><h2>Activity Log</h2><p class="supplier-meta">Recent account activity, newest first.</p></div></div>
+    <div class="card card-full settings-section settings-activity-card" id="activity-log">
+        <div class="card-header"><div class="card-header-left"><h2>Activity Log</h2><p class="supplier-meta">Recent account activity, newest first.</p></div><span class="settings-section-count"><?= number_format($activityTotal) ?> records</span></div>
         <div class="card-body">
             <?php if (empty($activities)): ?>
                 <div class="empty-state-card"><p>No account activity recorded yet.</p></div>
             <?php else: ?>
             <div class="table-responsive">
                 <table class="data-table">
+                    <colgroup>
+                        <col class="activity-col-description">
+                        <col class="activity-col-date">
+                        <col class="activity-col-ip">
+                        <col class="activity-col-device">
+                        <col class="activity-col-status">
+                    </colgroup>
                     <thead><tr><th>Activity</th><th>Date &amp; Time</th><th>IP Address</th><th>Device / Browser</th><th>Status</th></tr></thead>
                     <tbody>
                     <?php foreach ($activities as $a): $uaInfo = parseUserAgentInfo((string) ($a['user_agent'] ?? '')); ?>
                         <tr>
-                            <td><strong><?= htmlspecialchars(ucwords(str_replace(['_','-'], ' ', (string) $a['action']))) ?></strong><div class="supplier-meta"><?= htmlspecialchars((string) ($a['description'] ?? '')) ?></div></td>
-                            <td><?= htmlspecialchars(date('M d, Y h:i A', strtotime((string) $a['created_at']))) ?></td>
-                            <td><?= htmlspecialchars((string) ($a['ip_address'] ?: '—')) ?></td>
-                            <td><?= htmlspecialchars($uaInfo['device'] . ' · ' . $uaInfo['browser']) ?><div class="supplier-meta"><?= htmlspecialchars($uaInfo['os']) ?></div></td>
-                            <td><span class="status-badge <?= ($a['status'] ?? 'success') === 'failed' ? 'status-inactive' : 'status-active' ?>"><?= htmlspecialchars(ucfirst((string) ($a['status'] ?? 'success'))) ?></span></td>
+                            <td class="activity-description-cell"><strong><?= htmlspecialchars(ucwords(str_replace(['_','-'], ' ', (string) $a['action']))) ?></strong><div class="supplier-meta"><?= htmlspecialchars((string) ($a['description'] ?? '')) ?></div></td>
+                            <td class="activity-date-cell"><time datetime="<?= htmlspecialchars((string) $a['created_at']) ?>"><?= htmlspecialchars(date('M d, Y', strtotime((string) $a['created_at']))) ?><span><?= htmlspecialchars(date('h:i A', strtotime((string) $a['created_at']))) ?></span></time></td>
+                            <td class="activity-ip-cell"><?= htmlspecialchars((string) ($a['ip_address'] ?: 'Not provided')) ?></td>
+                            <td class="activity-device-cell"><strong><?= htmlspecialchars($uaInfo['device'] . ' · ' . $uaInfo['browser']) ?></strong><span><?= htmlspecialchars($uaInfo['os']) ?></span></td>
+                            <?php $activityStatus = (string) ($a['status'] ?? 'success'); ?>
+                            <td><span class="status-badge activity-status <?= $activityStatus === 'failed' ? 'status-inactive' : ($activityStatus === 'success' ? 'status-active' : 'activity-status-other') ?>"><?= htmlspecialchars(ucfirst($activityStatus)) ?></span></td>
                         </tr>
                     <?php endforeach; ?>
                     </tbody>
                 </table>
             </div>
-            <div class="settings-pagination">
+            <nav class="settings-pagination" aria-label="Activity log pages">
                 <span class="supplier-meta">Page <?= $activityPage ?> of <?= $activityPages ?> (<?= $activityTotal ?> activities)</span>
                 <div class="settings-pagination-actions">
                     <?php if ($activityPage > 1): ?><a class="btn-secondary btn-sm" href="<?= BASE_URL ?>/modules/settings/settings.php?activity_page=<?= $activityPage - 1 ?>#activity-log">Previous</a><?php endif; ?>
                     <?php if ($activityPage < $activityPages): ?><a class="btn-primary btn-sm" href="<?= BASE_URL ?>/modules/settings/settings.php?activity_page=<?= $activityPage + 1 ?>#activity-log">View More</a><?php endif; ?>
                 </div>
-            </div>
+            </nav>
             <?php endif; ?>
         </div>
     </div>
 
-    <div class="card card-full" id="sessions">
+    <div class="card card-full settings-section settings-sessions-card" id="sessions">
         <div class="card-header"><div class="card-header-left"><h2>Where You’re Logged In</h2><p class="supplier-meta">Active authenticated sessions for your account.</p></div><div class="card-header-right">
             <form method="post" action="<?= BASE_URL ?>/modules/settings/settings.php" onsubmit="return confirm('Log out all other devices? This will end their active sessions.');">
                 <?= settingsCsrfField() ?><input type="hidden" name="action" value="revoke_other_sessions">
-                <button type="submit" class="btn-secondary btn-sm">Log Out of All Other Devices</button>
+                <button type="submit" class="btn-secondary btn-sm settings-revoke-all">Log Out of All Other Devices</button>
             </form>
         </div></div>
         <div class="card-body">
@@ -279,13 +297,16 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                 <div class="session-card <?= $isCurrent ? 'current' : '' ?>">
                     <div class="session-main">
                         <div class="session-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
-                        <div>
+                        <div class="session-copy">
                             <div class="session-title"><?= htmlspecialchars((string) ($s['device_name'] ?: 'Unknown device')) ?> · <?= htmlspecialchars((string) ($s['browser_name'] ?: 'Browser')) ?>
-                                <?php if ($isCurrent): ?><span class="status-badge status-active" style="margin-left:8px;">This Device</span><?php endif; ?>
+                                <?php if ($isCurrent): ?><span class="status-badge status-active session-current-badge">This Device</span><?php endif; ?>
                             </div>
-                            <div class="supplier-meta"><?= htmlspecialchars((string) ($s['os_name'] ?: 'Unknown OS')) ?> · IP <?= htmlspecialchars((string) ($s['ip_address'] ?: '—')) ?></div>
-                            <div class="supplier-meta">Location: <?= htmlspecialchars((string) ($s['location'] ?: 'Unavailable')) ?></div>
-                            <div class="supplier-meta">Last active: <?= htmlspecialchars(date('M d, Y h:i A', strtotime((string) $s['last_active_at']))) ?></div>
+                            <div class="session-details">
+                                <span><small>Operating system</small><strong><?= htmlspecialchars((string) ($s['os_name'] ?: 'Unknown OS')) ?></strong></span>
+                                <span><small>IP address</small><strong><?= htmlspecialchars((string) ($s['ip_address'] ?: 'Not provided')) ?></strong></span>
+                                <span><small>Location</small><strong><?= htmlspecialchars((string) ($s['location'] ?: 'Unavailable')) ?></strong></span>
+                                <span><small>Last activity</small><strong><?= htmlspecialchars(date('M d, Y h:i A', strtotime((string) $s['last_active_at']))) ?></strong></span>
+                            </div>
                         </div>
                     </div>
                     <div class="session-actions">
@@ -305,7 +326,7 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
         </div>
     </div>
 
-    <div class="card card-full" id="security-overview">
+    <div class="card card-full settings-section" id="security-overview">
         <div class="card-header"><div class="card-header-left"><h2>Security Overview</h2><p class="supplier-meta">A quick snapshot of your account security.</p></div></div>
         <div class="card-body">
             <div class="security-overview-grid">
@@ -341,35 +362,99 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
         </div>
     </div>
 
-    <div class="card card-full" id="preferences">
+    <div class="card card-full settings-section settings-preferences-card" id="preferences">
         <div class="card-header"><div class="card-header-left"><h2>System Preferences</h2></div></div>
         <div class="card-body">
-            <form method="post" action="<?= BASE_URL ?>/modules/settings/settings.php" class="modal-form" style="padding:0;max-width:720px;">
+            <form method="post" action="<?= BASE_URL ?>/modules/settings/settings.php" class="modal-form settings-preferences-form">
                 <?= settingsCsrfField() ?><input type="hidden" name="action" value="save_preferences">
                 <div class="form-grid">
                     <div class="form-group"><label for="theme">Theme Appearance</label><select id="theme" name="theme"><option value="light" <?= $pref['theme'] === 'light' ? 'selected' : '' ?>>Light Mode</option><option value="dark" <?= $pref['theme'] === 'dark' ? 'selected' : '' ?>>Dark Mode</option></select></div>
                     <div class="form-group"><label for="sidebar_collapsed">Sidebar Preference</label><select id="sidebar_collapsed" name="sidebar_collapsed"><option value="0" <?= !$pref['sidebar_collapsed'] ? 'selected' : '' ?>>Expanded</option><option value="1" <?= $pref['sidebar_collapsed'] ? 'selected' : '' ?>>Collapsed</option></select></div>
                 </div>
-                <div class="card-header" style="padding:18px 0 0;margin:18px 0 0;border-top:1px solid var(--border-light,#eadfce);background:transparent;"><div class="card-header-left"><h2 style="font-size:16px;">Notification Preferences</h2></div></div>
-                <div class="form-group" style="margin-top:14px;max-width:420px;"><label for="notifications_enabled">System Notifications</label><select id="notifications_enabled" name="notifications_enabled"><option value="1" <?= $pref['notifications_enabled'] ? 'selected' : '' ?>>Enabled</option><option value="0" <?= !$pref['notifications_enabled'] ? 'selected' : '' ?>>Disabled</option></select><span class="supplier-meta">Controls in-app notification visibility where supported.</span></div>
-                <div style="display:flex;justify-content:flex-end;margin-top:16px;"><button type="submit" class="btn-primary" style="width:auto;">Save Preferences</button></div>
+                <div class="settings-preference-subheading"><h2>Notification Preferences</h2></div>
+                <div class="form-group settings-notification-field"><label for="notifications_enabled">System Notifications</label><select id="notifications_enabled" name="notifications_enabled"><option value="1" <?= $pref['notifications_enabled'] ? 'selected' : '' ?>>Enabled</option><option value="0" <?= !$pref['notifications_enabled'] ? 'selected' : '' ?>>Disabled</option></select><span class="supplier-meta">Controls in-app notification visibility where supported.</span></div>
+                <div class="settings-form-actions"><button type="submit" class="btn-primary">Save Preferences</button></div>
             </form>
         </div>
     </div>
 </div>
 
 <style>
-.settings-stack{display:grid;gap:24px}
-.settings-pagination{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap}
+.settings-stack{display:grid;gap:18px;min-width:0;width:100%}
+.settings-section{min-width:0;width:100%;border-radius:var(--radius-md,12px);box-shadow:var(--shadow-sm,0 1px 3px rgba(44,24,16,.06));transition:box-shadow .2s ease,border-color .2s ease}
+.settings-section:hover{border-color:var(--border-med,#e0d5c9);box-shadow:var(--shadow-md,0 4px 16px rgba(44,24,16,.08))}
+.settings-section>.card-header{min-height:68px;padding:17px 22px}
+.settings-section>.card-header .card-header-left{min-width:0;align-items:flex-start;flex-direction:column;gap:3px}
+.settings-section>.card-header .supplier-meta{margin:0;line-height:1.45}
+.settings-section>.card-body{padding:20px 22px}
+.settings-section-count{flex-shrink:0;padding:5px 10px;border:1px solid var(--border-light);border-radius:999px;background:var(--bg-warm);color:var(--text-muted);font-size:11px;font-weight:700}
+.settings-section-intro{margin:0 0 16px;line-height:1.5}
+.settings-security-card{max-width:1040px;margin-inline:auto;border-top:2px solid rgba(198,142,78,.6)}
+.settings-password-form,.settings-preferences-form{width:100%;max-width:none;margin:0;padding:0}
+.settings-password-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.settings-password-grid .form-group{min-width:0}
+.settings-password-grid .settings-current-password{grid-column:1/-1}
+.settings-password-grid .input-wrapper{width:100%}
+.settings-password-grid .input-wrapper input{min-width:0;width:100%}
+.settings-password-grid .form-group label{margin-bottom:1px}
+.settings-password-strength{margin:0;padding:17px 18px;background:var(--bg-warm);border-color:var(--border-light)}
+.settings-password-strength:focus-within{border-color:var(--coffee-caramel)}
+.settings-password-strength .password-strength-header{font-size:13px;margin-bottom:10px}
+.settings-password-strength .password-strength-bar{height:8px;margin-bottom:14px}
+.settings-password-strength .password-requirements{grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 16px;font-size:12px}
+.settings-password-strength .password-requirements li{min-width:0;line-height:1.4}
+.settings-password-strength .req-icon{width:18px;flex:0 0 18px;height:18px;border:1px solid currentColor;border-radius:50%;font-size:11px}
+.settings-form-actions{display:flex;justify-content:flex-end;margin-top:16px}
+.settings-form-actions .btn-primary{width:auto;min-width:148px;min-height:40px}
+.settings-form-actions .btn-primary,.settings-pagination-actions .btn-sm,.session-actions .btn-sm,.settings-revoke-all{transition:transform .16s ease,box-shadow .16s ease,background-color .16s ease}
+.settings-form-actions .btn-primary:hover,.settings-pagination-actions .btn-sm:hover,.session-actions .btn-sm:hover,.settings-revoke-all:hover{transform:translateY(-1px)}
+.settings-activity-card .table-responsive{overflow-x:auto;border:1px solid var(--border-light);border-radius:var(--radius-sm)}
+.settings-activity-card .table-responsive:focus-within{outline:2px solid rgba(198,142,78,.28);outline-offset:2px}
+.settings-activity-card .data-table{width:100%;min-width:920px;table-layout:fixed}
+.settings-activity-card .data-table th,.settings-activity-card .data-table td{padding:13px 14px;vertical-align:top}
+.settings-activity-card .data-table th{white-space:nowrap;background:var(--bg-warm)}
+.settings-activity-card .data-table tbody tr+tr td{border-top:1px solid var(--border-light)}
+.settings-activity-card .data-table tbody tr:hover{background:rgba(198,142,78,.045)}
+.settings-activity-card .activity-col-description{width:31%}
+.settings-activity-card .activity-col-date{width:17%}
+.settings-activity-card .activity-col-ip{width:14%}
+.settings-activity-card .activity-col-device{width:25%}
+.settings-activity-card .activity-col-status{width:13%}
+.activity-description-cell strong,.activity-device-cell strong{display:block;color:var(--coffee-dark);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+.activity-description-cell .supplier-meta{display:block;margin-top:4px;line-height:1.5;overflow-wrap:anywhere;white-space:normal}
+.activity-date-cell time{display:grid;gap:3px;color:var(--text-body);font-size:12px;font-weight:600;line-height:1.4}
+.activity-date-cell time span,.activity-device-cell>span{color:var(--text-muted);font-size:11px;font-weight:400}
+.activity-ip-cell{font-size:12px;overflow-wrap:anywhere}
+.activity-device-cell>span{display:block;margin-top:4px}
+.activity-status{white-space:nowrap}
+.activity-status-other{display:inline-flex;padding:4px 9px;border:1px solid var(--border-med);border-radius:999px;background:var(--bg-warm);color:var(--text-muted);font-size:11px;font-weight:700}
+.settings-pagination{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:16px;padding-top:14px;border-top:1px solid var(--border-light);flex-wrap:wrap}
 .settings-pagination-actions{display:flex;gap:8px}
+.settings-pagination-actions .btn-sm{min-width:90px;min-height:36px;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
 .session-list{display:grid;gap:12px}
-.session-card{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;padding:16px;border:1px solid var(--border-light,#eadfce);border-radius:14px;background:#fffaf7}
-.session-card.current{border-color:rgba(111,78,55,.35);background:#fff7ef}
-.session-main{display:flex;gap:12px;align-items:flex-start}
+.session-card{display:flex;justify-content:space-between;gap:18px;align-items:center;padding:18px 20px;border:1px solid var(--border-light,#eadfce);border-radius:var(--radius-md,12px);background:var(--bg-warm,#fffaf7);min-width:0}
+.session-card.current{border-color:rgba(75,126,56,.45);background:linear-gradient(110deg,rgba(75,126,56,.08),var(--bg-card,#fff));box-shadow:inset 3px 0 0 rgba(75,126,56,.7)}
+.session-main{display:flex;gap:15px;align-items:flex-start;min-width:0;flex:1}
 .session-icon{width:40px;height:40px;border-radius:10px;background:rgba(111,78,55,.1);color:var(--coffee-dark,#5a3825);display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .session-icon svg{width:22px;height:22px}
-.session-title{font-weight:600;color:var(--coffee-dark,#3b2416);margin-bottom:2px}
-.session-actions{display:flex;align-items:center}
+.session-copy{min-width:0;flex:1}
+.session-title{display:flex;align-items:center;flex-wrap:wrap;gap:7px;font-weight:700;color:var(--coffee-dark,#3b2416);margin-bottom:12px;overflow-wrap:anywhere}
+.session-current-badge{margin:0!important}
+.session-details{display:grid;grid-template-columns:repeat(4,minmax(100px,1fr));gap:10px 14px}
+.session-details>span{display:grid;gap:4px;min-width:0}
+.session-details small{color:var(--text-muted);font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.session-details strong{color:var(--text-body);font-size:11px;font-weight:600;overflow-wrap:anywhere}
+.session-actions{display:flex;align-items:center;flex-shrink:0}
+.session-actions form{margin:0}
+.session-actions .btn-sm,.settings-revoke-all{width:auto;min-height:36px;padding:8px 13px}
+.settings-revoke-all{white-space:nowrap;min-height:38px}
+.settings-sessions-card .card-header-right form{margin:0}
+.settings-sessions-card .empty-state-card{margin:0}
+.settings-preferences-form .form-grid{max-width:760px}
+.settings-preference-subheading{margin-top:20px;padding-top:18px;border-top:1px solid var(--border-light)}
+.settings-preference-subheading h2{font-family:'Outfit',sans-serif;font-size:15px;font-weight:700;color:var(--coffee-dark)}
+.settings-notification-field{max-width:500px;margin-top:14px}
+.settings-notification-field .supplier-meta{line-height:1.45}
 .security-overview-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
 .security-metric{display:flex;gap:14px;align-items:flex-start;padding:18px;border:1px solid var(--border-light,#eadfce);border-radius:14px;background:linear-gradient(180deg,#fffaf5 0%,#fff 100%);min-width:0}
 .security-metric-icon{width:44px;height:44px;border-radius:12px;background:rgba(111,78,55,.1);color:var(--coffee-dark,#5a3825);display:flex;align-items:center;justify-content:center;flex-shrink:0}
@@ -396,6 +481,38 @@ body.dark-mode .security-metric-label{color:#b8a694}
 body.dark-mode .password-strength-bar{background:#44352a}
 @media (max-width: 1100px){.security-overview-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width: 720px){.session-card{flex-direction:column}.session-actions{width:100%}.session-actions form,.session-actions button{width:100%}.security-overview-grid{grid-template-columns:1fr}}
+body.dark-mode .settings-section-count{background:#2b221c;border-color:#4a3a2f;color:#c5b29f}
+body.dark-mode .session-card.current{background:linear-gradient(110deg,rgba(84,134,91,.16),#241c17);border-color:rgba(143,205,149,.4)}
+body.dark-mode .session-details strong,body.dark-mode .activity-description-cell strong,body.dark-mode .activity-device-cell strong,body.dark-mode .activity-date-cell time,body.dark-mode .settings-preference-subheading h2{color:#f3e7d8}
+body.dark-mode .activity-status-other{background:#2b221c;border-color:#4a3a2f;color:#c5b29f}
+@media (max-width: 1024px){
+    .session-details{grid-template-columns:repeat(2,minmax(120px,1fr))}
+}
+@media (max-width: 760px){
+    .settings-stack{gap:15px}
+    .settings-section>.card-header{align-items:flex-start;flex-wrap:wrap;padding:16px}
+    .settings-section>.card-body{padding:16px}
+    .settings-sessions-card .card-header-right{width:100%}
+    .settings-sessions-card .card-header-right form,.settings-revoke-all{width:100%}
+    .session-card{align-items:stretch}
+    .session-actions{width:100%}
+    .session-actions form,.session-actions button{width:100%}
+    .session-details{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .settings-activity-card .card-header{align-items:center}
+    .settings-section-count{margin-left:auto}
+}
+@media (max-width: 560px){
+    .settings-security-card{max-width:none}
+    .settings-password-grid{grid-template-columns:minmax(0,1fr)}
+    .settings-password-grid .settings-current-password{grid-column:auto}
+    .settings-password-strength .password-requirements{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+    .settings-form-actions .btn-primary{width:100%}
+    .settings-pagination{align-items:flex-start;flex-direction:column}
+    .settings-pagination-actions{width:100%}
+    .settings-pagination-actions .btn-sm{flex:1}
+    .session-main{gap:11px}
+    .session-details{grid-template-columns:minmax(0,1fr)}
+}
 </style>
 <script>
 (function () {

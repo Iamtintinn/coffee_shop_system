@@ -52,7 +52,8 @@ function resolvePosDiscount(
         $category = strtolower($code);
         $stmt = $pdo->prepare("
             SELECT discount_id, code, name, type, value, minimum_purchase, category,
-                   tax_treatment, eligibility_rules_confirmed, requires_verified_customer
+                   tax_treatment, eligibility_rules_confirmed, requires_verified_customer,
+                   maximum_discount_amount, usage_limit, applicability
             FROM discounts
             WHERE category = ?
               AND status = 'active'
@@ -60,6 +61,7 @@ function resolvePosDiscount(
               AND (valid_from IS NULL OR valid_from <= CURDATE())
               AND (valid_until IS NULL OR valid_until >= CURDATE())
             ORDER BY discount_id
+            FOR UPDATE
         ");
         $stmt->execute([$category]);
         $matchingDiscounts = $stmt->fetchAll();
@@ -70,7 +72,8 @@ function resolvePosDiscount(
     } else {
         $stmt = $pdo->prepare("
             SELECT discount_id, code, name, type, value, minimum_purchase, category,
-                   tax_treatment, eligibility_rules_confirmed, requires_verified_customer
+                   tax_treatment, eligibility_rules_confirmed, requires_verified_customer,
+                   maximum_discount_amount, usage_limit, applicability
             FROM discounts
             WHERE UPPER(code) = ?
               AND category = 'promo'
@@ -79,6 +82,7 @@ function resolvePosDiscount(
               AND (valid_from IS NULL OR valid_from <= CURDATE())
               AND (valid_until IS NULL OR valid_until >= CURDATE())
             LIMIT 1
+            FOR UPDATE
         ");
         $stmt->execute([$code]);
         $discount = $stmt->fetch();
@@ -88,14 +92,37 @@ function resolvePosDiscount(
         throw new Exception('The selected discount is not currently available.');
     }
 
+    if (!$pdo->inTransaction()) {
+        throw new RuntimeException('Discount use must be validated inside the order transaction.');
+    }
+
+    if ($discount['usage_limit'] !== null) {
+        $usageStmt = $pdo->prepare("
+            SELECT COUNT(*)
+            FROM transactions
+            WHERE payment_status IN ('paid', 'pending')
+              AND (
+                UPPER(discount_type) = UPPER(?)
+                OR UPPER(discount_type) = CONCAT('PROMO:', UPPER(?))
+              )
+        ");
+        $usageStmt->execute([$discount['code'], $discount['code']]);
+        if ((int) $usageStmt->fetchColumn() >= (int) $discount['usage_limit']) {
+            throw new Exception('This discount has reached its usage limit.');
+        }
+    }
+
     $isStatutory = in_array($discount['category'], ['senior', 'pwd'], true);
     if ($isStatutory && (
         $discount['tax_treatment'] !== 'statutory_vat_exempt'
         || (int) $discount['eligibility_rules_confirmed'] !== 1
         || $discount['type'] !== 'percentage'
         || (float) $discount['value'] !== 20.0
+        || (float) $discount['minimum_purchase'] > 0
+        || $discount['maximum_discount_amount'] !== null
+        || $discount['usage_limit'] !== null
     )) {
-        throw new Exception('This statutory discount is unavailable until an administrator confirms its 20% rate and VAT treatment.');
+        throw new Exception('This statutory discount is unavailable until its statutory rate, tax treatment, and unrestricted eligibility are configured.');
     }
 
     $isEligibilityDiscount = $discount['category'] !== 'promo';
@@ -121,16 +148,34 @@ function resolvePosDiscount(
         throw new Exception('This promotion requires a registered customer with current, verified eligibility.');
     }
 
-    $productStmt = $pdo->prepare("SELECT product_id FROM discount_products WHERE discount_id = ?");
-    $productStmt->execute([(int) $discount['discount_id']]);
-    $eligibleProductIds = array_map('intval', $productStmt->fetchAll(PDO::FETCH_COLUMN));
-    if ($isStatutory && empty($eligibleProductIds)) {
-        throw new Exception('This statutory discount is unavailable until eligible products are configured.');
+    $eligibleProductIds = [];
+    $eligibleCategoryIds = [];
+    if ($discount['applicability'] === 'products') {
+        $productStmt = $pdo->prepare("SELECT product_id FROM discount_products WHERE discount_id = ?");
+        $productStmt->execute([(int) $discount['discount_id']]);
+        $eligibleProductIds = array_map('intval', $productStmt->fetchAll(PDO::FETCH_COLUMN));
+    } elseif ($discount['applicability'] === 'categories') {
+        $categoryStmt = $pdo->prepare("SELECT category_id FROM discount_categories WHERE discount_id = ?");
+        $categoryStmt->execute([(int) $discount['discount_id']]);
+        $eligibleCategoryIds = array_map('intval', $categoryStmt->fetchAll(PDO::FETCH_COLUMN));
+    } elseif ($discount['applicability'] !== 'all') {
+        throw new Exception('This discount has an invalid product scope.');
+    }
+    if (
+        $isStatutory
+        && ($discount['applicability'] === 'all'
+            || ($discount['applicability'] === 'products' && empty($eligibleProductIds))
+            || ($discount['applicability'] === 'categories' && empty($eligibleCategoryIds)))
+    ) {
+        throw new Exception('This statutory discount is unavailable until an eligible product or category scope is configured.');
     }
 
     $eligibleSubtotal = 0.0;
     foreach ($items as $item) {
-        if (empty($eligibleProductIds) || in_array((int) $item['id'], $eligibleProductIds, true)) {
+        $isEligible = $discount['applicability'] === 'all'
+            || ($discount['applicability'] === 'products' && in_array((int) $item['id'], $eligibleProductIds, true))
+            || ($discount['applicability'] === 'categories' && in_array((int) ($item['category_id'] ?? 0), $eligibleCategoryIds, true));
+        if ($isEligible) {
             $eligibleSubtotal += (float) $item['qty'] * (float) $item['unit_price'];
         }
     }
@@ -154,6 +199,10 @@ function resolvePosDiscount(
         $amount = $eligibleSubtotal * (min($rawValue, 100) / 100);
     } else {
         $amount = $rawValue;
+    }
+
+    if (!$isStatutory && $discount['maximum_discount_amount'] !== null) {
+        $amount = min($amount, (float) $discount['maximum_discount_amount']);
     }
 
     $amount = round(min($eligibleSubtotal, max(0, $amount)), 2);
@@ -381,7 +430,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         ];
         $sizePrices = ['small' => 0, 'medium' => 15, 'large' => 25];
         $productLookup = $pdo->prepare("
-            SELECT p.name, p.price, p.status, c.name AS category_name
+            SELECT p.name, p.price, p.status, p.category_id, c.name AS category_name
             FROM products p
             LEFT JOIN categories c ON c.category_id = p.category_id
             WHERE p.product_id = ?
@@ -436,6 +485,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
 
             $items[] = [
                 'id' => $productId,
+                'category_id' => $product['category_id'] !== null ? (int) $product['category_id'] : null,
                 'name' => $product['name'],
                 'qty' => $quantity,
                 'unit_price' => $unitPrice,
@@ -498,6 +548,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         }
 
         $walkInAttested = filter_var($data['walkin_discount_attested'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $pdo->beginTransaction();
+        $transactionStarted = true;
         $discount = resolvePosDiscount($pdo, $subtotal, $discountMode, $discountCode, $items, $customer, $walkInAttested);
         $totalAmount = round(max(0, $subtotal - $discount['amount'] - $discount['tax_removed_amount']), 2);
 
@@ -522,9 +574,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
 
         $cashReceived = !in_array($paymentMethod, ['maya', 'qrph'], true) && isset($data['cash_received']) && $data['cash_received'] !== '' ? (float) $data['cash_received'] : null;
         $changeDue = !in_array($paymentMethod, ['maya', 'qrph'], true) && isset($data['change_due']) && $data['change_due'] !== '' ? (float) $data['change_due'] : null;
-
-        $pdo->beginTransaction();
-        $transactionStarted = true;
 
         $userId = $_SESSION['user_id'] ?? null;
 
@@ -652,6 +701,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         ]);
 
         $pdo->commit();
+        if ($discount['stored_type'] !== null) {
+            logActivity(
+                $pdo,
+                isset($_SESSION['user_id']) ? (int) $_SESSION['user_id'] : null,
+                'discount_applied',
+                'Applied discount "' . $discount['label'] . '" (' . $discount['stored_type'] . ') to order ' . $orderId . '; discount amount ₱' . number_format((float) $discount['amount'], 2) . '.'
+            );
+        }
         echo json_encode([
             'success' => true,
             'order_id' => $orderId,
@@ -788,7 +845,8 @@ $availableProductPercent = count($products) > 0
 
 $stmt = $pdo->query("
     SELECT discount_id, code, name, type, value, minimum_purchase, category,
-           tax_treatment, eligibility_rules_confirmed, requires_verified_customer
+       tax_treatment, eligibility_rules_confirmed, requires_verified_customer,
+       applicability, maximum_discount_amount, usage_limit
     FROM discounts
     WHERE status = 'active'
       AND value > 0
@@ -802,8 +860,14 @@ $discountProductMap = [];
 foreach ($discountProductStmt->fetchAll() as $discountProduct) {
     $discountProductMap[(int) $discountProduct['discount_id']][] = (int) $discountProduct['product_id'];
 }
+$discountCategoryStmt = $pdo->query("SELECT discount_id, category_id FROM discount_categories ORDER BY discount_id, category_id");
+$discountCategoryMap = [];
+foreach ($discountCategoryStmt->fetchAll() as $discountCategory) {
+    $discountCategoryMap[(int) $discountCategory['discount_id']][] = (int) $discountCategory['category_id'];
+}
 foreach ($posDiscounts as &$posDiscount) {
     $posDiscount['product_ids'] = $discountProductMap[(int) $posDiscount['discount_id']] ?? [];
+    $posDiscount['category_ids'] = $discountCategoryMap[(int) $posDiscount['discount_id']] ?? [];
 }
 unset($posDiscount);
 $posCustomers = $pdo->query("
@@ -9556,8 +9620,10 @@ document.getElementById('modalAddBtn').addEventListener('click', function() {
     const unitPrice = modalProductPrice + sel.sizePrice + sel.addonTotal;
 
     function makeCartItem(qty) {
+        const productCard = document.querySelector(`.product-card[data-id="${modalProductId}"]`);
         return {
             id: modalProductId,
+            categoryId: productCard ? Number(productCard.dataset.category) : 0,
             name: modalProductName,
             isDrink: modalIsDrink,
             basePrice: modalProductPrice,
@@ -9656,7 +9722,7 @@ function addToCart(id, name, price) {
         existing.qty++;
     } else {
         const card = document.querySelector(`.product-card[data-id="${id}"]`);
-        cart.push({ id, name, isDrink: !!card && card.dataset.isDrink === '1', basePrice: price, sizePrice: 0, addonTotal: 0, price: price, qty: 1 });
+        cart.push({ id, categoryId: card ? Number(card.dataset.category) : 0, name, isDrink: !!card && card.dataset.isDrink === '1', basePrice: price, sizePrice: 0, addonTotal: 0, price: price, qty: 1 });
     }
     renderCart();
 
@@ -9872,10 +9938,10 @@ function calculateDiscountPreview() {
         || Number(discount.eligibility_rules_confirmed) !== 1
         || discount.type !== 'percentage'
         || Number(discount.value) !== 20
-        || !Array.isArray(discount.product_ids)
-        || discount.product_ids.length === 0
+        || (discount.applicability === 'products' && (!Array.isArray(discount.product_ids) || discount.product_ids.length === 0))
+        || (discount.applicability === 'categories' && (!Array.isArray(discount.category_ids) || discount.category_ids.length === 0))
     )) {
-        preview.message = 'This statutory discount is unavailable until an administrator confirms its rate, tax treatment, and eligible products.';
+        preview.message = 'This statutory discount is unavailable until an administrator confirms its rate, tax treatment, and product scope.';
         return preview;
     }
 
@@ -9917,8 +9983,12 @@ function calculateDiscountPreview() {
     }
 
     const eligibleProductIds = Array.isArray(discount.product_ids) ? discount.product_ids.map(Number) : [];
+    const eligibleCategoryIds = Array.isArray(discount.category_ids) ? discount.category_ids.map(Number) : [];
     const eligibleSubtotal = roundMoney(cart.reduce((sum, item) => {
-        return eligibleProductIds.length === 0 || eligibleProductIds.includes(Number(item.id))
+        const isEligible = discount.applicability === 'all'
+            || (discount.applicability === 'products' && eligibleProductIds.includes(Number(item.id)))
+            || (discount.applicability === 'categories' && eligibleCategoryIds.includes(Number(item.categoryId)));
+        return isEligible
             ? sum + item.price * item.qty
             : sum;
     }, 0));
@@ -9944,6 +10014,9 @@ function calculateDiscountPreview() {
         amount = discount.type === 'percentage'
             ? eligibleSubtotal * (Math.min(rawValue, 100) / 100)
             : rawValue;
+        if (discount.maximum_discount_amount !== null) {
+            amount = Math.min(amount, Number(discount.maximum_discount_amount) || 0);
+        }
     }
 
     amount = roundMoney(Math.min(eligibleSubtotal, Math.max(0, amount)));
@@ -10027,8 +10100,9 @@ function renderReviewBody() {
             && Number(rule.eligibility_rules_confirmed) === 1
             && rule.type === 'percentage'
             && Number(rule.value) === 20
-            && Array.isArray(rule.product_ids)
-            && rule.product_ids.length > 0;
+            && (rule.applicability === 'all'
+                || (rule.applicability === 'products' && Array.isArray(rule.product_ids) && rule.product_ids.length > 0)
+                || (rule.applicability === 'categories' && Array.isArray(rule.category_ids) && rule.category_ids.length > 0));
         const disabled = !rule || (['senior', 'pwd'].includes(category) && !statutoryReady);
         return `<option value="${category}"${disabled ? ' disabled' : ''}>${categoryLabels[category]}${disabled ? ' — Not configured' : ''}</option>`;
     }).join('');

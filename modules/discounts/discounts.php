@@ -124,6 +124,26 @@ function validateDiscountForm(PDO $pdo, array $form, int $discountId, bool $canM
         }
     }
 
+    if ($discountId > 0) {
+        $existingCodeStmt = $pdo->prepare("SELECT code FROM discounts WHERE discount_id = ? LIMIT 1");
+        $existingCodeStmt->execute([$discountId]);
+        $existingCode = $existingCodeStmt->fetchColumn();
+        if ($existingCode !== false && strtoupper((string) $existingCode) !== $form['code']) {
+            $historyStmt = $pdo->prepare("
+                SELECT COUNT(*) FROM transactions
+                WHERE payment_status IN ('paid', 'pending')
+                  AND (
+                    UPPER(discount_type) = UPPER(?)
+                    OR UPPER(discount_type) = CONCAT('PROMO:', UPPER(?))
+                  )
+            ");
+            $historyStmt->execute([$existingCode, $existingCode]);
+            if ((int) $historyStmt->fetchColumn() > 0) {
+                $errors[] = 'Discount codes cannot be changed after they have been used in a transaction.';
+            }
+        }
+    }
+
     if (!in_array($form['type'], ['percentage', 'fixed'], true)) {
         $errors[] = 'Invalid discount type.';
     }
@@ -135,9 +155,20 @@ function validateDiscountForm(PDO $pdo, array $form, int $discountId, bool $canM
     } elseif ($form['type'] === 'percentage' && (float) $form['value'] > 100) {
         $errors[] = 'Percentage discount cannot exceed 100%.';
     }
+    if ($form['status'] === 'active' && is_numeric($form['value']) && (float) $form['value'] <= 0) {
+        $errors[] = 'A discount must have a value greater than zero before it can be active.';
+    }
 
     if (!is_numeric($form['minimum_purchase']) || (float) $form['minimum_purchase'] < 0) {
         $errors[] = 'Minimum purchase cannot be negative.';
+    }
+
+    if ($form['maximum_discount_amount'] !== '' && (!is_numeric($form['maximum_discount_amount']) || (float) $form['maximum_discount_amount'] <= 0)) {
+        $errors[] = 'Maximum discount amount must be greater than zero when provided.';
+    }
+
+    if ($form['usage_limit'] !== '' && (!ctype_digit((string) $form['usage_limit']) || (int) $form['usage_limit'] <= 0 || (float) $form['usage_limit'] > 4294967295)) {
+        $errors[] = 'Usage limit must be a positive whole number when provided.';
     }
 
     if (!isValidDiscountDate($form['valid_from'])) {
@@ -167,6 +198,10 @@ function validateDiscountForm(PDO $pdo, array $form, int $discountId, bool $canM
         $errors[] = 'Invalid tax treatment.';
     }
 
+    if (!in_array($form['applicability'], ['all', 'products', 'categories'], true)) {
+        $errors[] = 'Invalid product applicability.';
+    }
+
     if (!in_array((int) $form['eligibility_rules_confirmed'], [0, 1], true)) {
         $errors[] = 'Invalid statutory-rule confirmation.';
     }
@@ -176,6 +211,7 @@ function validateDiscountForm(PDO $pdo, array $form, int $discountId, bool $canM
     }
 
     $productIds = array_values(array_unique(array_map('intval', $form['product_ids'])));
+    $categoryIds = array_values(array_unique(array_map('intval', $form['category_ids'])));
     if (count($productIds) !== count($form['product_ids']) || in_array(0, $productIds, true)) {
         $errors[] = 'One or more applicable products are invalid.';
     } elseif (!empty($productIds)) {
@@ -185,6 +221,30 @@ function validateDiscountForm(PDO $pdo, array $form, int $discountId, bool $canM
         if ((int) $stmt->fetchColumn() !== count($productIds)) {
             $errors[] = 'One or more applicable products were not found.';
         }
+    }
+
+    if (count($categoryIds) !== count($form['category_ids']) || in_array(0, $categoryIds, true)) {
+        $errors[] = 'One or more applicable categories are invalid.';
+    } elseif (!empty($categoryIds)) {
+        $placeholders = implode(',', array_fill(0, count($categoryIds), '?'));
+        $stmt = $pdo->prepare("SELECT COUNT(*) FROM categories WHERE category_id IN ($placeholders)");
+        $stmt->execute($categoryIds);
+        if ((int) $stmt->fetchColumn() !== count($categoryIds)) {
+            $errors[] = 'One or more applicable categories were not found.';
+        }
+    }
+
+    if ($form['applicability'] === 'products' && empty($productIds)) {
+        $errors[] = 'Select at least one product, or choose All Products.';
+    }
+    if ($form['applicability'] !== 'products' && !empty($productIds)) {
+        $errors[] = 'Product selections require Selected Products applicability.';
+    }
+    if ($form['applicability'] === 'categories' && empty($categoryIds)) {
+        $errors[] = 'Select at least one category, or choose All Products.';
+    }
+    if ($form['applicability'] !== 'categories' && !empty($categoryIds)) {
+        $errors[] = 'Category selections require Selected Categories applicability.';
     }
 
     if (in_array($form['category'], ['senior', 'pwd'], true)) {
@@ -197,8 +257,11 @@ function validateDiscountForm(PDO $pdo, array $form, int $discountId, bool $canM
         if ((int) $form['eligibility_rules_confirmed'] !== 1) {
             $errors[] = 'Confirm the statutory eligibility and VAT rules before saving this discount.';
         }
-        if (empty($productIds)) {
-            $errors[] = 'Select the products eligible for this statutory discount.';
+        if ($form['maximum_discount_amount'] !== '' || $form['usage_limit'] !== '') {
+            $errors[] = 'Do not configure a maximum discount cap or usage limit for statutory discounts.';
+        }
+        if ((float) $form['minimum_purchase'] > 0) {
+            $errors[] = 'Do not configure a minimum purchase threshold for statutory discounts.';
         }
         if ((int) $form['requires_verified_customer'] !== 1) {
             $errors[] = 'Statutory discounts must require verified customer eligibility or cashier attestation.';
@@ -209,6 +272,14 @@ function validateDiscountForm(PDO $pdo, array $form, int $discountId, bool $canM
 
     if ($form['category'] !== 'promo' && is_numeric($form['value']) && (float) $form['value'] <= 0) {
         $errors[] = 'Eligibility discounts require a configured, nonzero rate.';
+    }
+
+    if ($form['status'] === 'active' && $form['category'] === 'student' && (float) $form['value'] !== 10.0) {
+        $errors[] = 'Student discounts must be configured at the approved 10% rate before activation.';
+    }
+
+    if ($form['status'] === 'active' && $form['category'] === 'employee' && (float) $form['value'] !== 20.0) {
+        $errors[] = 'Employee discounts must be configured at the approved 20% rate before activation.';
     }
 
     if (in_array($form['category'], ['student', 'employee'], true) && (int) $form['requires_verified_customer'] !== 1) {
@@ -237,6 +308,8 @@ $blankDiscountForm = [
     'type' => 'percentage',
     'value' => '',
     'minimum_purchase' => '0',
+    'maximum_discount_amount' => '',
+    'usage_limit' => '',
     'valid_from' => '',
     'valid_until' => '',
     'status' => 'active',
@@ -245,6 +318,8 @@ $blankDiscountForm = [
     'eligibility_rules_confirmed' => 0,
     'requires_verified_customer' => 0,
     'product_ids' => [],
+    'applicability' => 'all',
+    'category_ids' => [],
 ];
 
 $requestMethod = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -265,10 +340,10 @@ if ($requestMethod === 'POST' && $action === 'delete_discount') {
 
     try {
         $stmt = $pdo->prepare("
-            SELECT d.name, d.category,
+            SELECT d.name, d.code, d.category,
                    (
                        SELECT COUNT(*) FROM transactions t
-                       WHERE t.payment_status = 'paid'
+                       WHERE t.payment_status IN ('paid', 'pending')
                          AND (UPPER(t.discount_type) = d.code
                           OR UPPER(t.discount_type) = CONCAT('PROMO:', d.code))
                    ) AS usage_count
@@ -303,6 +378,12 @@ if ($requestMethod === 'POST' && $action === 'delete_discount') {
         $stmt->execute([$discountId]);
         $pdo->commit();
 
+        logActivity(
+            $pdo,
+            isset($_SESSION['user_id']) ? (int) $_SESSION['user_id'] : null,
+            'discount_deleted',
+            'Deleted discount "' . $discount['name'] . '" (' . $discount['code'] . ').'
+        );
         setDiscountNotice('Discount ' . $discount['name'] . ' deleted successfully.');
     } catch (PDOException $e) {
         if ($pdo->inTransaction()) {
@@ -327,8 +408,8 @@ if ($requestMethod === 'POST' && $action === 'toggle_discount_status') {
     try {
         if ($status === 'active') {
             $categoryStmt = $pdo->prepare("
-                SELECT category, type, value, tax_treatment, eligibility_rules_confirmed,
-                       requires_verified_customer
+                SELECT category, type, value, minimum_purchase, tax_treatment, eligibility_rules_confirmed,
+                               requires_verified_customer, maximum_discount_amount, usage_limit, applicability
                 FROM discounts
                 WHERE discount_id = ?
                 LIMIT 1
@@ -340,28 +421,44 @@ if ($requestMethod === 'POST' && $action === 'toggle_discount_status') {
                 redirect(BASE_URL . '/modules/discounts/discounts.php');
             }
             $category = $ruleToActivate['category'];
+            if ((float) $ruleToActivate['value'] <= 0) {
+                setDiscountNotice('A discount must have a value greater than zero before it can be active.', 'error');
+                redirect(BASE_URL . '/modules/discounts/discounts.php');
+            }
             if (!$canManageDiscountRules && $category !== 'promo') {
                 http_response_code(403);
                 setDiscountNotice('Only an administrator can change eligibility-based discount rules.', 'error');
                 redirect(BASE_URL . '/modules/discounts/discounts.php');
             }
             if (in_array($category, ['senior', 'pwd'], true)) {
-                $productCountStmt = $pdo->prepare("SELECT COUNT(*) FROM discount_products WHERE discount_id = ?");
-                $productCountStmt->execute([$discountId]);
+                $scopeConfigured = $ruleToActivate['applicability'] === 'all';
+                if ($ruleToActivate['applicability'] === 'products') {
+                    $scopeCountStmt = $pdo->prepare("SELECT COUNT(*) FROM discount_products WHERE discount_id = ?");
+                    $scopeCountStmt->execute([$discountId]);
+                    $scopeConfigured = (int) $scopeCountStmt->fetchColumn() > 0;
+                } elseif ($ruleToActivate['applicability'] === 'categories') {
+                    $scopeCountStmt = $pdo->prepare("SELECT COUNT(*) FROM discount_categories WHERE discount_id = ?");
+                    $scopeCountStmt->execute([$discountId]);
+                    $scopeConfigured = (int) $scopeCountStmt->fetchColumn() > 0;
+                }
                 if (
                     $ruleToActivate['type'] !== 'percentage'
                     || (float) $ruleToActivate['value'] !== 20.0
                     || $ruleToActivate['tax_treatment'] !== 'statutory_vat_exempt'
                     || (int) $ruleToActivate['eligibility_rules_confirmed'] !== 1
                     || (int) $ruleToActivate['requires_verified_customer'] !== 1
-                    || (int) $productCountStmt->fetchColumn() === 0
+                    || !empty($ruleToActivate['maximum_discount_amount'])
+                    || $ruleToActivate['usage_limit'] !== null
+                    || (float) $ruleToActivate['minimum_purchase'] > 0
+                    || !$scopeConfigured
                 ) {
-                    setDiscountNotice('Configure the statutory rate, tax treatment, eligibility confirmation, and product scope before activating this discount.', 'error');
+                    setDiscountNotice('Configure the statutory rate, tax treatment, eligibility confirmation, and selected product/category scope before activating this discount.', 'error');
                     redirect(BASE_URL . '/modules/discounts/discounts.php');
                 }
             } elseif (in_array($category, ['student', 'employee'], true)) {
-                if ((float) $ruleToActivate['value'] <= 0 || (int) $ruleToActivate['requires_verified_customer'] !== 1) {
-                    setDiscountNotice('Configure a nonzero rate and verified eligibility before activating this discount.', 'error');
+                $expectedRate = $category === 'student' ? 10.0 : 20.0;
+                if ((float) $ruleToActivate['value'] !== $expectedRate || (int) $ruleToActivate['requires_verified_customer'] !== 1) {
+                    setDiscountNotice('Configure the approved ' . number_format($expectedRate, 0) . '% rate and verified eligibility before activating this discount.', 'error');
                     redirect(BASE_URL . '/modules/discounts/discounts.php');
                 }
             }
@@ -396,6 +493,17 @@ if ($requestMethod === 'POST' && $action === 'toggle_discount_status') {
         if ($stmt->rowCount() === 0) {
             setDiscountNotice('Discount not found.', 'error');
         } else {
+            $changedDiscountStmt = $pdo->prepare("SELECT name, code FROM discounts WHERE discount_id = ? LIMIT 1");
+            $changedDiscountStmt->execute([$discountId]);
+            $changedDiscount = $changedDiscountStmt->fetch();
+            if ($changedDiscount) {
+                logActivity(
+                    $pdo,
+                    isset($_SESSION['user_id']) ? (int) $_SESSION['user_id'] : null,
+                    $status === 'active' ? 'discount_activated' : 'discount_deactivated',
+                    ucfirst($status) . ' discount "' . $changedDiscount['name'] . '" (' . $changedDiscount['code'] . ').'
+                );
+            }
             setDiscountNotice($status === 'active' ? 'Discount activated successfully.' : 'Discount deactivated successfully.');
         }
     } catch (PDOException $e) {
@@ -435,10 +543,29 @@ if ($requestMethod === 'POST' && in_array($action, ['add_discount', 'update_disc
         }
     }
 
+    $postedCategoryIds = $_POST['category_ids'] ?? [];
+    if (!is_array($postedCategoryIds)) {
+        $postedCategoryIds = [];
+    }
+    $categoryIds = [];
+    foreach ($postedCategoryIds as $postedCategoryId) {
+        if (is_scalar($postedCategoryId) && filter_var((string) $postedCategoryId, FILTER_VALIDATE_INT) !== false) {
+            $categoryIds[] = (int) $postedCategoryId;
+        } else {
+            $categoryIds[] = 0;
+        }
+    }
+
     if (!$canManageDiscountRules && $currentRule) {
         $productStmt = $pdo->prepare("SELECT product_id FROM discount_products WHERE discount_id = ?");
         $productStmt->execute([$discountId]);
         $productIds = array_map('intval', $productStmt->fetchAll(PDO::FETCH_COLUMN));
+        $categoryStmt = $pdo->prepare("SELECT category_id FROM discount_categories WHERE discount_id = ?");
+        $categoryStmt->execute([$discountId]);
+        $categoryIds = array_map('intval', $categoryStmt->fetchAll(PDO::FETCH_COLUMN));
+    } elseif (!$canManageDiscountRules) {
+        $productIds = [];
+        $categoryIds = [];
     }
 
     $form = [
@@ -449,6 +576,8 @@ if ($requestMethod === 'POST' && in_array($action, ['add_discount', 'update_disc
         'type' => discountRequestString($_POST, 'type', 'percentage'),
         'value' => discountRequestString($_POST, 'value'),
         'minimum_purchase' => discountRequestString($_POST, 'minimum_purchase', '0'),
+        'maximum_discount_amount' => discountRequestString($_POST, 'maximum_discount_amount'),
+        'usage_limit' => discountRequestString($_POST, 'usage_limit'),
         'valid_from' => discountRequestString($_POST, 'valid_from'),
         'valid_until' => discountRequestString($_POST, 'valid_until'),
         'status' => discountRequestString($_POST, 'status', 'active'),
@@ -465,6 +594,10 @@ if ($requestMethod === 'POST' && in_array($action, ['add_discount', 'update_disc
             ? (isset($_POST['requires_verified_customer']) ? 1 : 0)
             : (int) ($currentRule['requires_verified_customer'] ?? 0),
         'product_ids' => $productIds,
+        'applicability' => $canManageDiscountRules
+            ? discountRequestString($_POST, 'applicability', 'all')
+            : ($currentRule['applicability'] ?? 'all'),
+        'category_ids' => $categoryIds,
     ];
 
     $errors = validateDiscountForm($pdo, $form, $discountId, $canManageDiscountRules);
@@ -482,7 +615,8 @@ if ($requestMethod === 'POST' && in_array($action, ['add_discount', 'update_disc
                     SET name = ?, code = ?, description = ?, type = ?, value = ?,
                         minimum_purchase = ?, valid_from = ?, valid_until = ?, status = ?,
                         category = ?, tax_treatment = ?, eligibility_rules_confirmed = ?,
-                        requires_verified_customer = ?
+                        requires_verified_customer = ?, maximum_discount_amount = ?,
+                        usage_limit = ?, applicability = ?
                     WHERE discount_id = ?
                 ");
                 $stmt->execute([
@@ -499,14 +633,18 @@ if ($requestMethod === 'POST' && in_array($action, ['add_discount', 'update_disc
                     $form['tax_treatment'],
                     $form['eligibility_rules_confirmed'],
                     $form['requires_verified_customer'],
+                    $form['maximum_discount_amount'] !== '' ? (float) $form['maximum_discount_amount'] : null,
+                    $form['usage_limit'] !== '' ? (int) $form['usage_limit'] : null,
+                    $form['applicability'],
                     $discountId,
                 ]);
             } else {
                 $stmt = $pdo->prepare("
                     INSERT INTO discounts (
                         name, code, description, type, value, minimum_purchase, valid_from, valid_until, status,
-                        category, tax_treatment, eligibility_rules_confirmed, requires_verified_customer
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        category, tax_treatment, eligibility_rules_confirmed, requires_verified_customer,
+                        maximum_discount_amount, usage_limit, applicability
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ");
                 $stmt->execute([
                     $form['name'],
@@ -522,6 +660,9 @@ if ($requestMethod === 'POST' && in_array($action, ['add_discount', 'update_disc
                     $form['tax_treatment'],
                     $form['eligibility_rules_confirmed'],
                     $form['requires_verified_customer'],
+                    $form['maximum_discount_amount'] !== '' ? (float) $form['maximum_discount_amount'] : null,
+                    $form['usage_limit'] !== '' ? (int) $form['usage_limit'] : null,
+                    $form['applicability'],
                 ]);
             }
 
@@ -534,7 +675,21 @@ if ($requestMethod === 'POST' && in_array($action, ['add_discount', 'update_disc
                     $insertProductStmt->execute([$savedDiscountId, (int) $productId]);
                 }
             }
+            $deleteCategoriesStmt = $pdo->prepare("DELETE FROM discount_categories WHERE discount_id = ?");
+            $deleteCategoriesStmt->execute([$savedDiscountId]);
+            if (!empty($form['category_ids'])) {
+                $insertCategoryStmt = $pdo->prepare("INSERT INTO discount_categories (discount_id, category_id) VALUES (?, ?)");
+                foreach (array_unique($form['category_ids']) as $categoryId) {
+                    $insertCategoryStmt->execute([$savedDiscountId, (int) $categoryId]);
+                }
+            }
             $pdo->commit();
+            logActivity(
+                $pdo,
+                isset($_SESSION['user_id']) ? (int) $_SESSION['user_id'] : null,
+                $isEdit ? 'discount_updated' : 'discount_created',
+                ($isEdit ? 'Updated' : 'Created') . ' discount "' . $form['name'] . '" (' . $form['code'] . ').'
+            );
             setDiscountNotice($isEdit ? 'Discount updated successfully.' : 'Discount added successfully.');
             redirect(BASE_URL . '/modules/discounts/discounts.php');
         } catch (PDOException $e) {
@@ -577,7 +732,17 @@ if (!in_array($typeFilter, ['percentage', 'fixed'], true)) {
     $typeFilter = '';
 }
 
-$hasFilters = $search !== '' || $statusFilter !== '' || $typeFilter !== '';
+$discountCategoryOptions = [
+    'promo' => 'Promotion',
+    'senior' => 'Senior Citizen',
+    'pwd' => 'Person with Disability (PWD)',
+    'student' => 'Student',
+    'employee' => 'Employee',
+];
+$categoryFilter = discountRequestString($_GET, 'category');
+$categoryFilter = array_key_exists($categoryFilter, $discountCategoryOptions) ? $categoryFilter : '';
+
+$hasFilters = $search !== '' || $statusFilter !== '' || $typeFilter !== '' || $categoryFilter !== '';
 $statusOptions = ['active' => 'Active', 'inactive' => 'Inactive'];
 $typeOptions = ['percentage' => 'Percentage', 'fixed' => 'Fixed Amount'];
 $today = date('Y-m-d');
@@ -636,10 +801,16 @@ if ($typeFilter !== '') {
     $discountParams[':type'] = $typeFilter;
 }
 
+if ($categoryFilter !== '') {
+    $discountSql .= " AND d.category = :category";
+    $discountParams[':category'] = $categoryFilter;
+}
+
 $discountSql .= " ORDER BY d.status ASC, d.name ASC";
 
 $filteredDiscounts = [];
 $discountProductMap = [];
+$discountCategoryMap = [];
 try {
     $stmt = $pdo->prepare($discountSql);
     $stmt->execute($discountParams);
@@ -656,8 +827,21 @@ try {
             'name' => (string) $discountProductRow['product_name'],
         ];
     }
+    $discountCategoryRows = $pdo->query("
+        SELECT dc.discount_id, dc.category_id, c.name AS category_name
+        FROM discount_categories dc
+        JOIN categories c ON c.category_id = dc.category_id
+        ORDER BY c.name
+    ")->fetchAll();
+    foreach ($discountCategoryRows as $discountCategoryRow) {
+        $discountCategoryMap[(int) $discountCategoryRow['discount_id']][] = [
+            'id' => (int) $discountCategoryRow['category_id'],
+            'name' => (string) $discountCategoryRow['category_name'],
+        ];
+    }
     foreach ($filteredDiscounts as &$discountRow) {
         $discountRow['products'] = $discountProductMap[(int) $discountRow['discount_id']] ?? [];
+        $discountRow['categories'] = $discountCategoryMap[(int) $discountRow['discount_id']] ?? [];
     }
     unset($discountRow);
 } catch (PDOException $e) {
@@ -666,20 +850,58 @@ try {
 }
 
 $productsForDiscounts = [];
+$categoriesForDiscounts = [];
 try {
     $productsForDiscounts = $pdo->query("SELECT product_id, name FROM products ORDER BY name")->fetchAll();
+    $categoriesForDiscounts = $pdo->query("SELECT category_id, name FROM categories ORDER BY name")->fetchAll();
 } catch (PDOException $e) {
-    error_log('Discount product options error: ' . $e->getMessage());
-    setDiscountNotice('Failed to load eligible products. Please try again.', 'error');
+    error_log('Discount scope options error: ' . $e->getMessage());
+    setDiscountNotice('Failed to load discount scope options. Please try again.', 'error');
 }
 
-$discountCategoryOptions = [
-    'promo' => 'Promotion',
-    'senior' => 'Senior Citizen',
-    'pwd' => 'Person with Disability (PWD)',
-    'student' => 'Student',
-    'employee' => 'Employee',
-];
+$discountDetails = null;
+$discountDetailsTransactions = [];
+$discountDetailsUsageCount = 0;
+$requestedDetailsId = filter_var($_GET['view'] ?? null, FILTER_VALIDATE_INT);
+if ($requestedDetailsId !== false && $requestedDetailsId !== null && $requestedDetailsId > 0) {
+    try {
+        $detailsStmt = $pdo->prepare("SELECT * FROM discounts WHERE discount_id = ? LIMIT 1");
+        $detailsStmt->execute([$requestedDetailsId]);
+        $discountDetails = $detailsStmt->fetch() ?: null;
+        if ($discountDetails) {
+            $discountDetails['products'] = $discountProductMap[$requestedDetailsId] ?? [];
+            $discountDetails['categories'] = $discountCategoryMap[$requestedDetailsId] ?? [];
+            $historyStmt = $pdo->prepare("
+                SELECT t.transaction_id, t.receipt_number, t.created_at, t.subtotal_amount,
+                       t.discount_amount, t.amount, t.payment_status, u.full_name AS cashier_name
+                FROM transactions t
+                JOIN orders o ON o.order_id = t.order_id
+                LEFT JOIN users u ON u.user_id = o.user_id
+                WHERE UPPER(t.discount_type) = UPPER(?)
+                   OR UPPER(t.discount_type) = CONCAT('PROMO:', UPPER(?))
+                ORDER BY t.created_at DESC, t.transaction_id DESC
+                LIMIT 100
+            ");
+            $historyStmt->execute([$discountDetails['code'], $discountDetails['code']]);
+            $discountDetailsTransactions = $historyStmt->fetchAll();
+            $usageStmt = $pdo->prepare("
+                SELECT COUNT(*)
+                FROM transactions t
+                WHERE t.payment_status = 'paid'
+                  AND (
+                    UPPER(t.discount_type) = UPPER(?)
+                    OR UPPER(t.discount_type) = CONCAT('PROMO:', UPPER(?))
+                  )
+            ");
+            $usageStmt->execute([$discountDetails['code'], $discountDetails['code']]);
+            $discountDetailsUsageCount = (int) $usageStmt->fetchColumn();
+        }
+    } catch (PDOException $e) {
+        error_log('Discount details error: ' . $e->getMessage());
+        setDiscountNotice('Failed to load discount details. Please try again.', 'error');
+    }
+}
+
 $taxTreatmentOptions = [
     'standard' => 'Standard VAT treatment',
     'statutory_vat_exempt' => 'Statutory VAT-exempt sale (Senior / PWD)',
@@ -788,6 +1010,12 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                     <option value="<?= htmlspecialchars($statusValue) ?>" <?= $statusFilter === $statusValue ? 'selected' : '' ?>><?= htmlspecialchars($statusLabel) ?></option>
                 <?php endforeach; ?>
             </select>
+            <select name="category" class="supplier-filter-select discount-filter-select" aria-label="Filter by category">
+                <option value="">All Categories</option>
+                <?php foreach ($discountCategoryOptions as $categoryValue => $categoryLabel): ?>
+                    <option value="<?= htmlspecialchars($categoryValue) ?>" <?= $categoryFilter === $categoryValue ? 'selected' : '' ?>><?= htmlspecialchars($categoryLabel) ?></option>
+                <?php endforeach; ?>
+            </select>
             <div class="supplier-filter-actions discount-filter-actions">
                 <button type="submit" class="btn-outline supplier-filter-btn discount-filter-btn">Filter</button>
                 <?php if ($hasFilters): ?>
@@ -812,6 +1040,8 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                             <th>Type</th>
                             <th>Value</th>
                             <th>Minimum</th>
+                            <th>Max Discount</th>
+                            <th>Usage</th>
                             <th>Validity</th>
                             <th>Status</th>
                             <th class="table-actions-heading">Actions</th>
@@ -830,8 +1060,15 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                                     || $discount['tax_treatment'] !== 'statutory_vat_exempt'
                                     || !(int) $discount['eligibility_rules_confirmed']
                                     || !(int) $discount['requires_verified_customer']
-                                    || empty($discount['products'])
+                                    || ($discount['applicability'] === 'products' && empty($discount['products']))
+                                    || ($discount['applicability'] === 'categories' && empty($discount['categories']))
+                                    || !empty($discount['maximum_discount_amount'])
                                 );
+                            $scopeNames = match ($discount['applicability']) {
+                                'products' => implode(', ', array_column($discount['products'], 'name')),
+                                'categories' => implode(', ', array_column($discount['categories'], 'name')),
+                                default => 'All products',
+                            };
                             $validity = 'No date limit';
                             if (!empty($discount['valid_from']) && !empty($discount['valid_until'])) {
                                 $validity = discountDate($discount['valid_from']) . ' – ' . discountDate($discount['valid_until']);
@@ -850,9 +1087,7 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                                 <td><span class="discount-code"><?= htmlspecialchars($discount['code']) ?></span></td>
                                 <td>
                                     <span class="badge discount-category-badge"><?= htmlspecialchars($discountCategoryOptions[$discount['category']] ?? 'Promotion') ?></span>
-                                    <span class="supplier-meta"><?= $discount['products']
-                                        ? htmlspecialchars(implode(', ', array_column($discount['products'], 'name')))
-                                        : (in_array($discount['category'], ['senior', 'pwd'], true) ? 'No statutory product scope configured' : 'All products') ?></span>
+                                    <span class="supplier-meta"><?= htmlspecialchars($scopeNames !== '' ? $scopeNames : 'No selected scope') ?></span>
                                     <?php if ($isStatutoryUnavailable): ?>
                                         <span class="badge badge-pending">Unavailable in POS until configured</span>
                                     <?php endif; ?>
@@ -862,12 +1097,15 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                                 </td>
                                 <td><span class="discount-value"><?= discountValueLabel($discount['type'], $discount['value']) ?></span></td>
                                 <td><span class="discount-minimum">₱<?= number_format((float) $discount['minimum_purchase'], 2) ?></span></td>
+                                <td><?= $discount['maximum_discount_amount'] !== null ? '₱' . number_format((float) $discount['maximum_discount_amount'], 2) : '—' ?></td>
+                                <td><?= (int) $discount['usage_count'] ?> / <?= $discount['usage_limit'] !== null ? (int) $discount['usage_limit'] : '∞' ?></td>
                                 <td>
                                     <span class="discount-validity"><?= htmlspecialchars($validity) ?></span>
-                                    <span class="supplier-meta"><?= (int) $discount['usage_count'] ?> use<?= (int) $discount['usage_count'] === 1 ? '' : 's' ?></span>
                                 </td>
                                 <td>
-                                    <?php if (!$isActive): ?>
+                                    <?php if (!$isActive && in_array($discount['category'], ['student', 'employee'], true) && (float) $discount['value'] === ($discount['category'] === 'student' ? 10.0 : 20.0) && (int) $discount['requires_verified_customer'] === 1): ?>
+                                        <span class="badge badge-pending">Awaiting Management Approval</span>
+                                    <?php elseif (!$isActive): ?>
                                         <span class="badge badge-inactive">Inactive</span>
                                     <?php elseif ($isExpired): ?>
                                         <span class="badge badge-inactive">Expired</span>
@@ -879,7 +1117,8 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                                 </td>
                                 <td>
                                     <div class="row-actions">
-                                        <button type="button" class="edit-row-btn" title="Edit discount" aria-label="Edit <?= htmlspecialchars($discount['name']) ?>" data-edit-discount data-id="<?= (int) $discount['discount_id'] ?>" data-name="<?= htmlspecialchars($discount['name'], ENT_QUOTES) ?>" data-code="<?= htmlspecialchars($discount['code'], ENT_QUOTES) ?>" data-description="<?= htmlspecialchars($discount['description'] ?? '', ENT_QUOTES) ?>" data-type="<?= htmlspecialchars($discount['type'], ENT_QUOTES) ?>" data-value="<?= htmlspecialchars($discount['value'], ENT_QUOTES) ?>" data-minimum="<?= htmlspecialchars($discount['minimum_purchase'], ENT_QUOTES) ?>" data-valid-from="<?= htmlspecialchars($discount['valid_from'] ?? '', ENT_QUOTES) ?>" data-valid-until="<?= htmlspecialchars($discount['valid_until'] ?? '', ENT_QUOTES) ?>" data-status="<?= htmlspecialchars($discount['status'], ENT_QUOTES) ?>" data-category="<?= htmlspecialchars($discount['category'], ENT_QUOTES) ?>" data-tax-treatment="<?= htmlspecialchars($discount['tax_treatment'], ENT_QUOTES) ?>" data-rules-confirmed="<?= (int) $discount['eligibility_rules_confirmed'] ?>" data-requires-verified="<?= (int) $discount['requires_verified_customer'] ?>" data-product-ids="<?= htmlspecialchars(json_encode(array_column($discount['products'], 'id')), ENT_QUOTES) ?>">
+                                        <a class="btn-outline discount-view-btn" href="<?= BASE_URL ?>/modules/discounts/discounts.php?view=<?= (int) $discount['discount_id'] ?>" aria-label="View <?= htmlspecialchars($discount['name']) ?>">View</a>
+                                        <button type="button" class="edit-row-btn" title="Edit discount" aria-label="Edit <?= htmlspecialchars($discount['name']) ?>" data-edit-discount data-id="<?= (int) $discount['discount_id'] ?>" data-name="<?= htmlspecialchars($discount['name'], ENT_QUOTES) ?>" data-code="<?= htmlspecialchars($discount['code'], ENT_QUOTES) ?>" data-description="<?= htmlspecialchars($discount['description'] ?? '', ENT_QUOTES) ?>" data-type="<?= htmlspecialchars($discount['type'], ENT_QUOTES) ?>" data-value="<?= htmlspecialchars($discount['value'], ENT_QUOTES) ?>" data-minimum="<?= htmlspecialchars($discount['minimum_purchase'], ENT_QUOTES) ?>" data-max-discount="<?= htmlspecialchars($discount['maximum_discount_amount'] ?? '', ENT_QUOTES) ?>" data-usage-limit="<?= htmlspecialchars($discount['usage_limit'] ?? '', ENT_QUOTES) ?>" data-applicability="<?= htmlspecialchars($discount['applicability'], ENT_QUOTES) ?>" data-valid-from="<?= htmlspecialchars($discount['valid_from'] ?? '', ENT_QUOTES) ?>" data-valid-until="<?= htmlspecialchars($discount['valid_until'] ?? '', ENT_QUOTES) ?>" data-status="<?= htmlspecialchars($discount['status'], ENT_QUOTES) ?>" data-category="<?= htmlspecialchars($discount['category'], ENT_QUOTES) ?>" data-tax-treatment="<?= htmlspecialchars($discount['tax_treatment'], ENT_QUOTES) ?>" data-rules-confirmed="<?= (int) $discount['eligibility_rules_confirmed'] ?>" data-requires-verified="<?= (int) $discount['requires_verified_customer'] ?>" data-product-ids="<?= htmlspecialchars(json_encode(array_column($discount['products'], 'id')), ENT_QUOTES) ?>" data-category-ids="<?= htmlspecialchars(json_encode(array_column($discount['categories'], 'id')), ENT_QUOTES) ?>">
                                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>
                                         </button>
                                         <form method="post" class="inline-delete-form" action="<?= BASE_URL ?>/modules/discounts/discounts.php"<?= $isActive ? ' onsubmit="return confirm(\'Deactivate this discount? It will no longer be available in POS.\');"' : '' ?>>
@@ -954,6 +1193,14 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                         <input type="number" id="addDiscountMinimum" name="minimum_purchase" min="0" step="0.01" value="<?= htmlspecialchars($addForm['minimum_purchase']) ?>">
                     </div>
                     <div class="form-group">
+                        <label for="addDiscountMaximum">Maximum Discount Amount <small>(optional)</small></label>
+                        <input type="number" id="addDiscountMaximum" name="maximum_discount_amount" min="0.01" step="0.01" value="<?= htmlspecialchars($addForm['maximum_discount_amount'] ?? '') ?>" placeholder="No cap">
+                    </div>
+                    <div class="form-group">
+                        <label for="addDiscountUsageLimit">Usage Limit <small>(optional)</small></label>
+                        <input type="number" id="addDiscountUsageLimit" name="usage_limit" min="1" step="1" value="<?= htmlspecialchars($addForm['usage_limit'] ?? '') ?>" placeholder="Unlimited">
+                    </div>
+                    <div class="form-group">
                         <label for="addDiscountStatus">Status</label>
                         <select id="addDiscountStatus" name="status">
                             <?php foreach ($statusOptions as $statusValue => $statusLabel): ?>
@@ -980,9 +1227,17 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                                 <div class="form-group">
                                     <label for="addDiscountCategory">Discount Category</label>
                                     <select id="addDiscountCategory" name="category">
-                                        <?php foreach ($discountCategoryOptions as $categoryValue => $categoryLabel): ?>
-                                            <option value="<?= htmlspecialchars($categoryValue) ?>" <?= ($addForm['category'] ?? 'promo') === $categoryValue ? 'selected' : '' ?>><?= htmlspecialchars($categoryLabel) ?></option>
-                                        <?php endforeach; ?>
+                                        <optgroup label="Special Promotions">
+                                            <option value="promo" <?= ($addForm['category'] ?? 'promo') === 'promo' ? 'selected' : '' ?>>Promotion</option>
+                                        </optgroup>
+                                        <optgroup label="Statutory Discounts">
+                                            <option value="senior" <?= ($addForm['category'] ?? '') === 'senior' ? 'selected' : '' ?>>Senior Citizen</option>
+                                            <option value="pwd" <?= ($addForm['category'] ?? '') === 'pwd' ? 'selected' : '' ?>>Person with Disability (PWD)</option>
+                                        </optgroup>
+                                        <optgroup label="Promotional Discounts">
+                                            <option value="student" <?= ($addForm['category'] ?? '') === 'student' ? 'selected' : '' ?>>Student</option>
+                                            <option value="employee" <?= ($addForm['category'] ?? '') === 'employee' ? 'selected' : '' ?>>Employee</option>
+                                        </optgroup>
                                     </select>
                                 </div>
                                 <div class="form-group">
@@ -993,18 +1248,35 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                                         <?php endforeach; ?>
                                     </select>
                                 </div>
+                                <div class="form-group">
+                                    <label for="addDiscountApplicability">Product Applicability</label>
+                                    <select id="addDiscountApplicability" name="applicability">
+                                        <option value="all" <?= ($addForm['applicability'] ?? 'all') === 'all' ? 'selected' : '' ?>>All Products</option>
+                                        <option value="products" <?= ($addForm['applicability'] ?? '') === 'products' ? 'selected' : '' ?>>Selected Products</option>
+                                        <option value="categories" <?= ($addForm['applicability'] ?? '') === 'categories' ? 'selected' : '' ?>>Selected Categories</option>
+                                    </select>
+                                </div>
                                 <label class="discount-rule-check"><input type="checkbox" name="requires_verified_customer" value="1" <?= !empty($addForm['requires_verified_customer']) ? 'checked' : '' ?>> Require verified eligibility before applying</label>
                                 <label class="discount-rule-check"><input type="checkbox" name="eligibility_rules_confirmed" value="1" <?= !empty($addForm['eligibility_rules_confirmed']) ? 'checked' : '' ?>> I confirm the statutory eligibility and VAT rules were reviewed</label>
-                                <div class="form-group full">
-                                    <span class="supplier-info-label">Applicable Products <small>(leave unselected to apply to all products; statutory discounts require a product selection)</small></span>
+                                <div class="form-group full discount-scope-products">
+                                    <span class="supplier-info-label">Applicable Products <small>(choose Selected Products above)</small></span>
                                     <div class="discount-product-options">
                                         <?php foreach ($productsForDiscounts as $discountProduct): ?>
                                             <label><input type="checkbox" name="product_ids[]" value="<?= (int) $discountProduct['product_id'] ?>" <?= in_array((int) $discountProduct['product_id'], array_map('intval', $addForm['product_ids'] ?? []), true) ? 'checked' : '' ?>> <?= htmlspecialchars($discountProduct['name']) ?></label>
                                         <?php endforeach; ?>
                                     </div>
                                 </div>
+                                <div class="form-group full discount-scope-categories">
+                                    <span class="supplier-info-label">Applicable Categories <small>(choose Selected Categories above)</small></span>
+                                    <div class="discount-product-options">
+                                        <?php foreach ($categoriesForDiscounts as $discountCategory): ?>
+                                            <label><input type="checkbox" name="category_ids[]" value="<?= (int) $discountCategory['category_id'] ?>" <?= in_array((int) $discountCategory['category_id'], array_map('intval', $addForm['category_ids'] ?? []), true) ? 'checked' : '' ?>> <?= htmlspecialchars($discountCategory['name']) ?></label>
+                                        <?php endforeach; ?>
+                                    </div>
+                                </div>
                             </div>
-                            <p>Senior Citizen and PWD discounts require the statutory 20% rate, verified eligibility, reviewed VAT treatment, and explicit product scope. They stay unavailable in POS until fully configured.</p>
+                            <p>Senior Citizen and PWD discounts require the statutory 20% rate, verified eligibility, reviewed VAT treatment, and a configured product scope. All Products is a valid scope.</p>
+                            <p>Student discounts are set to 10% and Employee discounts to 20%. They remain unavailable in POS until an administrator activates them after management approval; customer eligibility must be verified.</p>
                         </div>
                     <?php endif; ?>
                 </div>
@@ -1062,6 +1334,14 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                         <input type="number" id="editDiscountMinimum" name="minimum_purchase" min="0" step="0.01" value="<?= htmlspecialchars($editForm['minimum_purchase'] ?? '0') ?>">
                     </div>
                     <div class="form-group">
+                        <label for="editDiscountMaximum">Maximum Discount Amount <small>(optional)</small></label>
+                        <input type="number" id="editDiscountMaximum" name="maximum_discount_amount" min="0.01" step="0.01" value="<?= htmlspecialchars($editForm['maximum_discount_amount'] ?? '') ?>" placeholder="No cap">
+                    </div>
+                    <div class="form-group">
+                        <label for="editDiscountUsageLimit">Usage Limit <small>(optional)</small></label>
+                        <input type="number" id="editDiscountUsageLimit" name="usage_limit" min="1" step="1" value="<?= htmlspecialchars($editForm['usage_limit'] ?? '') ?>" placeholder="Unlimited">
+                    </div>
+                    <div class="form-group">
                         <label for="editDiscountStatus">Status</label>
                         <select id="editDiscountStatus" name="status">
                             <?php foreach ($statusOptions as $statusValue => $statusLabel): ?>
@@ -1088,9 +1368,17 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                                 <div class="form-group">
                                     <label for="editDiscountCategory">Discount Category</label>
                                     <select id="editDiscountCategory" name="category">
-                                        <?php foreach ($discountCategoryOptions as $categoryValue => $categoryLabel): ?>
-                                            <option value="<?= htmlspecialchars($categoryValue) ?>" <?= ($editForm['category'] ?? 'promo') === $categoryValue ? 'selected' : '' ?>><?= htmlspecialchars($categoryLabel) ?></option>
-                                        <?php endforeach; ?>
+                                        <optgroup label="Special Promotions">
+                                            <option value="promo" <?= ($editForm['category'] ?? 'promo') === 'promo' ? 'selected' : '' ?>>Promotion</option>
+                                        </optgroup>
+                                        <optgroup label="Statutory Discounts">
+                                            <option value="senior" <?= ($editForm['category'] ?? '') === 'senior' ? 'selected' : '' ?>>Senior Citizen</option>
+                                            <option value="pwd" <?= ($editForm['category'] ?? '') === 'pwd' ? 'selected' : '' ?>>Person with Disability (PWD)</option>
+                                        </optgroup>
+                                        <optgroup label="Promotional Discounts">
+                                            <option value="student" <?= ($editForm['category'] ?? '') === 'student' ? 'selected' : '' ?>>Student</option>
+                                            <option value="employee" <?= ($editForm['category'] ?? '') === 'employee' ? 'selected' : '' ?>>Employee</option>
+                                        </optgroup>
                                     </select>
                                 </div>
                                 <div class="form-group">
@@ -1101,18 +1389,35 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                                         <?php endforeach; ?>
                                     </select>
                                 </div>
+                                <div class="form-group">
+                                    <label for="editDiscountApplicability">Product Applicability</label>
+                                    <select id="editDiscountApplicability" name="applicability">
+                                        <option value="all" <?= ($editForm['applicability'] ?? 'all') === 'all' ? 'selected' : '' ?>>All Products</option>
+                                        <option value="products" <?= ($editForm['applicability'] ?? '') === 'products' ? 'selected' : '' ?>>Selected Products</option>
+                                        <option value="categories" <?= ($editForm['applicability'] ?? '') === 'categories' ? 'selected' : '' ?>>Selected Categories</option>
+                                    </select>
+                                </div>
                                 <label class="discount-rule-check"><input type="checkbox" name="requires_verified_customer" value="1" <?= !empty($editForm['requires_verified_customer']) ? 'checked' : '' ?>> Require verified eligibility before applying</label>
                                 <label class="discount-rule-check"><input type="checkbox" name="eligibility_rules_confirmed" value="1" <?= !empty($editForm['eligibility_rules_confirmed']) ? 'checked' : '' ?>> I confirm the statutory eligibility and VAT rules were reviewed</label>
-                                <div class="form-group full">
-                                    <span class="supplier-info-label">Applicable Products <small>(leave unselected to apply to all products; statutory discounts require a product selection)</small></span>
+                                <div class="form-group full discount-scope-products">
+                                    <span class="supplier-info-label">Applicable Products <small>(choose Selected Products above)</small></span>
                                     <div class="discount-product-options">
                                         <?php foreach ($productsForDiscounts as $discountProduct): ?>
                                             <label><input type="checkbox" name="product_ids[]" value="<?= (int) $discountProduct['product_id'] ?>" <?= in_array((int) $discountProduct['product_id'], array_map('intval', $editForm['product_ids'] ?? []), true) ? 'checked' : '' ?>> <?= htmlspecialchars($discountProduct['name']) ?></label>
                                         <?php endforeach; ?>
                                     </div>
                                 </div>
+                                <div class="form-group full discount-scope-categories">
+                                    <span class="supplier-info-label">Applicable Categories <small>(choose Selected Categories above)</small></span>
+                                    <div class="discount-product-options">
+                                        <?php foreach ($categoriesForDiscounts as $discountCategory): ?>
+                                            <label><input type="checkbox" name="category_ids[]" value="<?= (int) $discountCategory['category_id'] ?>" <?= in_array((int) $discountCategory['category_id'], array_map('intval', $editForm['category_ids'] ?? []), true) ? 'checked' : '' ?>> <?= htmlspecialchars($discountCategory['name']) ?></label>
+                                        <?php endforeach; ?>
+                                    </div>
+                                </div>
                             </div>
-                            <p>Senior Citizen and PWD discounts require the statutory 20% rate, verified eligibility, reviewed VAT treatment, and explicit product scope.</p>
+                            <p>Senior Citizen and PWD discounts require the statutory 20% rate, verified eligibility, reviewed VAT treatment, and a configured product scope. All Products is a valid scope.</p>
+                            <p>Student discounts are set to 10% and Employee discounts to 20%. They remain unavailable in POS until an administrator activates them after management approval; customer eligibility must be verified.</p>
                         </div>
                     <?php endif; ?>
                 </div>
@@ -1124,6 +1429,109 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
         </form>
     </div>
 </div>
+
+<?php if ($discountDetails): ?>
+    <?php
+    $detailsScope = match ($discountDetails['applicability']) {
+        'products' => implode(', ', array_column($discountDetails['products'], 'name')),
+        'categories' => implode(', ', array_column($discountDetails['categories'], 'name')),
+        default => 'All products',
+    };
+    ?>
+    <div class="modal-overlay open discount-details-overlay" id="discountDetailsModal">
+        <div class="modal discount-details-modal" role="dialog" aria-modal="true" aria-labelledby="discountDetailsTitle">
+            <div class="modal-header">
+                <div>
+                    <span class="badge discount-category-badge"><?= htmlspecialchars($discountCategoryOptions[$discountDetails['category']] ?? 'Promotion') ?></span>
+                    <h2 id="discountDetailsTitle"><?= htmlspecialchars($discountDetails['name']) ?></h2>
+                </div>
+                <a class="modal-close" href="<?= BASE_URL ?>/modules/discounts/discounts.php" aria-label="Close">&times;</a>
+            </div>
+            <div class="modal-body">
+                <div class="discount-details-grid">
+                    <section>
+                        <h3>Discount Information</h3>
+                        <dl>
+                            <dt>Code</dt><dd><span class="discount-code"><?= htmlspecialchars($discountDetails['code']) ?></span></dd>
+                            <dt>Description</dt><dd><?= $discountDetails['description'] ? htmlspecialchars($discountDetails['description']) : 'Not provided' ?></dd>
+                            <dt>Status</dt><dd><?= htmlspecialchars(ucfirst($discountDetails['status'])) ?></dd>
+                        </dl>
+                    </section>
+                    <section>
+                        <h3>Discount Configuration</h3>
+                        <dl>
+                            <dt>Discount</dt><dd><?= htmlspecialchars(discountValueLabel($discountDetails['type'], $discountDetails['value'])) ?></dd>
+                            <dt>Minimum purchase</dt><dd>₱<?= number_format((float) $discountDetails['minimum_purchase'], 2) ?></dd>
+                            <dt>Maximum discount</dt><dd><?= $discountDetails['maximum_discount_amount'] !== null ? '₱' . number_format((float) $discountDetails['maximum_discount_amount'], 2) : 'No limit' ?></dd>
+                            <dt>Applicability</dt><dd><?= htmlspecialchars(ucfirst($discountDetails['applicability'])) ?></dd>
+                            <dt>Applicable scope</dt><dd><?= htmlspecialchars($detailsScope !== '' ? $detailsScope : 'No scope configured') ?></dd>
+                        </dl>
+                    </section>
+                    <section>
+                        <h3>Eligibility Requirements</h3>
+                        <dl>
+                            <dt>Verification</dt><dd><?= !empty($discountDetails['requires_verified_customer']) ? 'Verified customer eligibility required' : 'No registered eligibility requirement' ?></dd>
+                            <dt>Statutory rules</dt><dd><?= !empty($discountDetails['eligibility_rules_confirmed']) ? 'Reviewed and confirmed' : 'Not confirmed' ?></dd>
+                            <dt>Tax treatment</dt><dd><?= $discountDetails['tax_treatment'] === 'statutory_vat_exempt' ? 'Statutory VAT-exempt' : 'Standard VAT' ?></dd>
+                        </dl>
+                    </section>
+                    <section>
+                        <h3>Validity and Usage</h3>
+                        <dl>
+                            <dt>Start date</dt><dd><?= htmlspecialchars(discountDate($discountDetails['valid_from'])) ?></dd>
+                            <dt>End date</dt><dd><?= htmlspecialchars(discountDate($discountDetails['valid_until'])) ?></dd>
+                            <dt>Usage</dt><dd><?= $discountDetailsUsageCount ?> / <?= $discountDetails['usage_limit'] !== null ? (int) $discountDetails['usage_limit'] : 'Unlimited' ?></dd>
+                        </dl>
+                    </section>
+                </div>
+
+                <section class="discount-history-section">
+                    <h3>Transaction History</h3>
+                    <?php if (empty($discountDetailsTransactions)): ?>
+                        <p class="empty-state">No transactions have used this discount.</p>
+                    <?php else: ?>
+                        <div class="supplier-table-wrap discount-history-table-wrap">
+                            <table class="table supplier-table discount-history-table">
+                                <thead>
+                                    <tr>
+                                        <th>Transaction</th>
+                                        <th>Date</th>
+                                        <th>Category</th>
+                                        <th>Original Amount</th>
+                                        <th>Discount</th>
+                                        <th>Final Amount</th>
+                                        <th>Cashier</th>
+                                        <th>Status</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <?php foreach ($discountDetailsTransactions as $history): ?>
+                                        <tr>
+                                            <td><?= htmlspecialchars($history['receipt_number'] ?: 'TX-' . $history['transaction_id']) ?></td>
+                                            <td><?= htmlspecialchars(discountDate($history['created_at'], true)) ?></td>
+                                            <td><?= htmlspecialchars($discountCategoryOptions[$discountDetails['category']] ?? 'Promotion') ?></td>
+                                            <td>₱<?= number_format((float) $history['subtotal_amount'], 2) ?></td>
+                                            <td>₱<?= number_format((float) $history['discount_amount'], 2) ?></td>
+                                            <td>₱<?= number_format((float) $history['amount'], 2) ?></td>
+                                            <td><?= htmlspecialchars($history['cashier_name'] ?: 'Not available') ?></td>
+                                            <td><span class="badge <?= $history['payment_status'] === 'paid' ? 'badge-instock' : 'badge-pending' ?>"><?= htmlspecialchars(ucfirst($history['payment_status'])) ?></span></td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                        <?php if (count($discountDetailsTransactions) === 100): ?>
+                            <p class="supplier-meta">Showing the 100 most recent transactions.</p>
+                        <?php endif; ?>
+                    <?php endif; ?>
+                </section>
+            </div>
+            <div class="modal-footer">
+                <a class="btn-outline" href="<?= BASE_URL ?>/modules/discounts/discounts.php">Close</a>
+            </div>
+        </div>
+    </div>
+<?php endif; ?>
 
 <script>
 (function () {
@@ -1168,6 +1576,35 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
         };
     };
 
+    var updateScopeControls = function (form) {
+        var applicability = form.querySelector('[name="applicability"]');
+        if (!applicability) {
+            return;
+        }
+
+        var productScope = form.querySelector('.discount-scope-products');
+        var categoryScope = form.querySelector('.discount-scope-categories');
+        var productInputs = form.querySelectorAll('input[name="product_ids[]"]');
+        var categoryInputs = form.querySelectorAll('input[name="category_ids[]"]');
+        var showProducts = applicability.value === 'products';
+        var showCategories = applicability.value === 'categories';
+
+        if (productScope) productScope.hidden = !showProducts;
+        if (categoryScope) categoryScope.hidden = !showCategories;
+        productInputs.forEach(function (input) { input.disabled = !showProducts; });
+        categoryInputs.forEach(function (input) { input.disabled = !showCategories; });
+    };
+
+    document.querySelectorAll('.modal-form').forEach(function (form) {
+        var applicability = form.querySelector('[name="applicability"]');
+        if (applicability) {
+            applicability.addEventListener('change', function () {
+                updateScopeControls(form);
+            });
+            updateScopeControls(form);
+        }
+    });
+
     var addModal = document.getElementById('addDiscountModal');
     var addModalControls = setupModal(addModal);
 
@@ -1197,6 +1634,9 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
             fields['type'].value = button.dataset.type || 'percentage';
             fields['value'].value = button.dataset.value || '';
             fields['minimum_purchase'].value = button.dataset.minimum || '0';
+            fields['maximum_discount_amount'].value = button.dataset.maxDiscount || '';
+            fields['usage_limit'].value = button.dataset.usageLimit || '';
+            if (fields['applicability']) fields['applicability'].value = button.dataset.applicability || 'all';
             fields['valid_from'].value = button.dataset.validFrom || '';
             fields['valid_until'].value = button.dataset.validUntil || '';
             fields['status'].value = button.dataset.status || 'active';
@@ -1208,6 +1648,11 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
             editForm.querySelectorAll('input[name="product_ids[]"]').forEach(function (productCheckbox) {
                 productCheckbox.checked = selectedProductIds.includes(productCheckbox.value);
             });
+            var selectedCategoryIds = JSON.parse(button.dataset.categoryIds || '[]').map(String);
+            editForm.querySelectorAll('input[name="category_ids[]"]').forEach(function (categoryCheckbox) {
+                categoryCheckbox.checked = selectedCategoryIds.includes(categoryCheckbox.value);
+            });
+            updateScopeControls(editForm);
 
             var errorBox = editModal.querySelector('.form-errors');
             if (errorBox) {
@@ -1239,6 +1684,15 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
             }
         });
     });
+
+    if (document.getElementById('discountDetailsModal')) {
+        document.body.classList.add('modal-open');
+        document.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape') {
+                window.location.href = '<?= BASE_URL ?>/modules/discounts/discounts.php';
+            }
+        });
+    }
 })();
 </script>
 
