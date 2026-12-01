@@ -4,7 +4,9 @@ require_once __DIR__ . '/../../config/constants.php';
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/auth.php';
+require_once __DIR__ . '/../../includes/customer_discount_eligibility.php';
 requireLogin();
+$canManageCustomerDiscounts = hasRole('admin');
 
 function setCustomerNotice(string $message, string $type = 'success'): void
 {
@@ -74,7 +76,20 @@ function customerMoney($amount): string
     return number_format((float) $amount, 2);
 }
 
-function validateCustomerForm(PDO $pdo, array $form, int $customerId): array
+function isCustomerEligibilityDate(string $date): bool
+{
+    if ($date === '') {
+        return true;
+    }
+
+    if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $matches)) {
+        return false;
+    }
+
+    return checkdate((int) $matches[2], (int) $matches[3], (int) $matches[1]);
+}
+
+function validateCustomerForm(PDO $pdo, array $form, int $customerId, bool $isNew = false, ?array $currentCustomer = null): array
 {
     $errors = [];
 
@@ -83,6 +98,19 @@ function validateCustomerForm(PDO $pdo, array $form, int $customerId): array
         $stmt->execute([$customerId]);
         if (!$stmt->fetch()) {
             $errors[] = 'Customer not found.';
+        }
+    }
+
+    if ($isNew) {
+        if ($form['first_name'] === '') {
+            $errors[] = 'First name is required.';
+        } elseif (strlen($form['first_name']) > 50) {
+            $errors[] = 'First name must not exceed 50 characters.';
+        }
+        if ($form['last_name'] === '') {
+            $errors[] = 'Last name is required.';
+        } elseif (strlen($form['last_name']) > 50) {
+            $errors[] = 'Last name must not exceed 50 characters.';
         }
     }
 
@@ -134,16 +162,63 @@ function validateCustomerForm(PDO $pdo, array $form, int $customerId): array
         $errors[] = 'Invalid customer status.';
     }
 
+    if (!array_key_exists($form['discount_category'], customerDiscountEligibilityCategories())) {
+        $errors[] = 'Invalid discount category.';
+    }
+
+    if (!in_array($form['discount_verification_status'], ['verified', 'pending', 'not_verified'], true)) {
+        $errors[] = 'Invalid discount verification status.';
+    }
+
+    if (strlen($form['discount_id_type']) > 50) {
+        $errors[] = 'Discount ID type must not exceed 50 characters.';
+    }
+
+    if (strlen($form['discount_id_number']) > 100) {
+        $errors[] = 'Discount ID number must not exceed 100 characters.';
+    }
+
+    if (!isCustomerEligibilityDate($form['discount_expires_at'])) {
+        $errors[] = 'Discount eligibility expiration date is invalid.';
+    }
+
+    if (!isCustomerEligibilityDate($form['discount_verified_at'])) {
+        $errors[] = 'Discount verification date is invalid.';
+    }
+
+    if ($form['discount_category'] === 'regular' && $form['discount_verification_status'] !== 'not_verified') {
+        $errors[] = 'Regular customers cannot have verified discount eligibility.';
+    }
+
+    $hasStoredId = !empty($currentCustomer['discount_id_number_enc']);
+    $categoryChanged = $currentCustomer && $form['discount_category'] !== $currentCustomer['discount_category'];
+    if (
+        $form['discount_category'] !== 'regular'
+        && $form['discount_verification_status'] === 'verified'
+        && ($form['discount_id_type'] === '' || ($form['discount_id_number'] === '' && (!$hasStoredId || $categoryChanged || !empty($form['clear_discount_id']))))
+    ) {
+        $errors[] = 'A discount ID type and ID number are required before verifying eligibility.';
+    }
+
     return $errors;
 }
 
 $blankCustomerForm = [
     'name' => '',
+    'first_name' => '',
+    'last_name' => '',
     'email' => '',
     'phone' => '',
     'address' => '',
     'notes' => '',
     'status' => 'active',
+    'discount_category' => 'regular',
+    'discount_verification_status' => 'not_verified',
+    'discount_id_type' => '',
+    'discount_id_number' => '',
+    'clear_discount_id' => false,
+    'discount_verified_at' => '',
+    'discount_expires_at' => '',
 ];
 
 $requestMethod = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -151,6 +226,16 @@ $action = customerRequestString($_POST, 'action', customerRequestString($_GET, '
 
 if ($requestMethod === 'POST' && !verifyCustomerCsrf(customerRequestString($_POST, 'csrf_token'))) {
     setCustomerNotice('Your session expired. Please try again.', 'error');
+    redirect(BASE_URL . '/modules/customers/customers.php');
+}
+
+if (
+    $requestMethod === 'POST'
+    && (array_key_exists('discount_category', $_POST) || array_key_exists('discount_verification_status', $_POST))
+    && !$canManageCustomerDiscounts
+) {
+    http_response_code(403);
+    setCustomerNotice('Only an administrator can manage customer discount eligibility.', 'error');
     redirect(BASE_URL . '/modules/customers/customers.php');
 }
 
@@ -220,7 +305,9 @@ if ($requestMethod === 'POST' && $action === 'toggle_customer_status') {
         $stmt = $pdo->prepare("UPDATE customers SET status = ? WHERE customer_id = ?");
         $stmt->execute([$status, $customerId]);
 
-        if ($stmt->rowCount() === 0) {
+        $exists = $pdo->prepare("SELECT 1 FROM customers WHERE customer_id = ? LIMIT 1");
+        $exists->execute([$customerId]);
+        if (!$exists->fetchColumn()) {
             setCustomerNotice('Customer not found.', 'error');
         } else {
             setCustomerNotice($status === 'active' ? 'Customer activated successfully.' : 'Customer deactivated successfully.');
@@ -236,70 +323,156 @@ if ($requestMethod === 'POST' && $action === 'toggle_customer_status') {
 if ($requestMethod === 'POST' && in_array($action, ['add_customer', 'update_customer'], true)) {
     $isEdit = $action === 'update_customer';
     $customerId = $isEdit ? (int) customerRequestString($_POST, 'customer_id') : 0;
+    $firstName = $isEdit ? '' : customerRequestString($_POST, 'first_name');
+    $lastName = $isEdit ? '' : customerRequestString($_POST, 'last_name');
 
     $form = [
         'customer_id' => $customerId,
-        'name' => customerRequestString($_POST, 'name'),
+        'name' => $isEdit
+            ? customerRequestString($_POST, 'name')
+            : trim($firstName . ' ' . $lastName),
+        'first_name' => $firstName,
+        'last_name' => $lastName,
         'email' => customerRequestString($_POST, 'email'),
         'phone' => customerRequestString($_POST, 'phone'),
         'address' => customerRequestString($_POST, 'address'),
         'notes' => customerRequestString($_POST, 'notes'),
         'status' => customerRequestString($_POST, 'status', 'active'),
+        'discount_category' => $canManageCustomerDiscounts
+            ? customerRequestString($_POST, 'discount_category', 'regular')
+            : 'regular',
+        'discount_verification_status' => $canManageCustomerDiscounts
+            ? customerRequestString($_POST, 'discount_verification_status', 'not_verified')
+            : 'not_verified',
+        'discount_id_type' => $canManageCustomerDiscounts ? customerRequestString($_POST, 'discount_id_type') : '',
+        'discount_id_number' => $canManageCustomerDiscounts ? customerRequestString($_POST, 'discount_id_number') : '',
+        'clear_discount_id' => $canManageCustomerDiscounts && customerRequestString($_POST, 'clear_discount_id') === '1',
+        'discount_verified_at' => $canManageCustomerDiscounts ? customerRequestString($_POST, 'discount_verified_at') : '',
+        'discount_expires_at' => $canManageCustomerDiscounts ? customerRequestString($_POST, 'discount_expires_at') : '',
     ];
 
-    $errors = validateCustomerForm($pdo, $form, $customerId);
+    $currentCustomer = null;
+    if ($isEdit) {
+        $currentStmt = $pdo->prepare("SELECT * FROM customers WHERE customer_id = ? LIMIT 1");
+        $currentStmt->execute([$customerId]);
+        $currentCustomer = $currentStmt->fetch() ?: null;
+        if (!$canManageCustomerDiscounts && $currentCustomer) {
+            $form['discount_category'] = $currentCustomer['discount_category'];
+            $form['discount_verification_status'] = $currentCustomer['discount_verification_status'];
+            $form['discount_id_type'] = $currentCustomer['discount_id_type'] ?? '';
+            $form['discount_verified_at'] = !empty($currentCustomer['discount_verified_at'])
+                ? substr((string) $currentCustomer['discount_verified_at'], 0, 10)
+                : '';
+            $form['discount_expires_at'] = $currentCustomer['discount_expires_at'] ?? '';
+        }
+    }
+    $errors = validateCustomerForm($pdo, $form, $customerId, !$isEdit, $currentCustomer);
 
     if (empty($errors)) {
         $email = $form['email'] !== '' ? $form['email'] : null;
         $phone = $form['phone'] !== '' ? $form['phone'] : null;
         $address = $form['address'] !== '' ? $form['address'] : null;
         $notes = $form['notes'] !== '' ? $form['notes'] : null;
+        $discountCategory = $form['discount_category'];
+        $discountVerificationStatus = $form['discount_verification_status'];
+        $discountIdType = $form['discount_id_type'] !== '' ? $form['discount_id_type'] : null;
+        $discountIdNumberEnc = $currentCustomer['discount_id_number_enc'] ?? null;
+        $discountIdLast4 = $currentCustomer['discount_id_last4'] ?? null;
+        $discountExpiresAt = $form['discount_expires_at'] !== '' ? $form['discount_expires_at'] : null;
+        $discountVerifiedAt = $form['discount_verified_at'] !== ''
+            ? $form['discount_verified_at'] . ' 00:00:00'
+            : ($currentCustomer['discount_verified_at'] ?? null);
 
-        try {
-            if ($isEdit) {
-                $stmt = $pdo->prepare("
-                    UPDATE customers
-                    SET name = ?, email = ?, phone = ?, address = ?, notes = ?, status = ?
-                    WHERE customer_id = ?
-                ");
-                $stmt->execute([
-                    $form['name'],
-                    $email,
-                    $phone,
-                    $address,
-                    $notes,
-                    $form['status'],
-                    $customerId,
-                ]);
-                setCustomerNotice('Customer updated successfully.');
-            } else {
-                $stmt = $pdo->prepare("
-                    INSERT INTO customers (name, email, phone, address, notes, status)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                ");
-                $stmt->execute([
-                    $form['name'],
-                    $email,
-                    $phone,
-                    $address,
-                    $notes,
-                    $form['status'],
-                ]);
-                setCustomerNotice('Customer added successfully.');
+        if ($discountCategory === 'regular') {
+            $discountVerificationStatus = 'not_verified';
+            $discountIdType = null;
+            $discountIdNumberEnc = null;
+            $discountIdLast4 = null;
+            $discountVerifiedAt = null;
+            $discountExpiresAt = null;
+        } elseif ($canManageCustomerDiscounts && $form['discount_id_number'] !== '') {
+            try {
+                $discountIdNumberEnc = encryptCustomerDiscountId($form['discount_id_number']);
+            } catch (RuntimeException $e) {
+                error_log('Customer eligibility ID encryption error: ' . $e->getMessage());
+                $errors[] = $e->getMessage();
             }
+            $discountIdLast4 = substr($form['discount_id_number'], -4);
+        }
 
-            redirect(BASE_URL . '/modules/customers/customers.php');
-        } catch (PDOException $e) {
-            error_log('Customer save error: ' . $e->getMessage());
-            if ((string) $e->getCode() === '23000') {
-                $errors[] = 'A customer with this name or email already exists.';
-            } else {
-                $errors[] = 'Failed to save customer. Please try again.';
+        if ($canManageCustomerDiscounts && !empty($form['clear_discount_id'])) {
+            $discountIdNumberEnc = null;
+            $discountIdLast4 = null;
+        }
+
+        if (empty($errors)) {
+            try {
+                if ($isEdit) {
+                    $stmt = $pdo->prepare("
+                        UPDATE customers
+                        SET name = ?, email = ?, phone = ?, address = ?, notes = ?, status = ?,
+                            discount_category = ?, discount_verification_status = ?, discount_id_type = ?,
+                            discount_id_number_enc = ?, discount_id_last4 = ?, discount_verified_at = ?,
+                            discount_expires_at = ?
+                        WHERE customer_id = ?
+                    ");
+                    $stmt->execute([
+                        $form['name'],
+                        $email,
+                        $phone,
+                        $address,
+                        $notes,
+                        $form['status'],
+                        $discountCategory,
+                        $discountVerificationStatus,
+                        $discountIdType,
+                        $discountIdNumberEnc,
+                        $discountIdLast4,
+                        $discountVerificationStatus === 'verified' ? $discountVerifiedAt : null,
+                        $discountExpiresAt,
+                        $customerId,
+                    ]);
+                    setCustomerNotice('Customer updated successfully.');
+                } else {
+                    $stmt = $pdo->prepare("
+                        INSERT INTO customers (
+                            name, email, phone, address, notes, status,
+                            discount_category, discount_verification_status, discount_id_type,
+                            discount_id_number_enc, discount_id_last4, discount_verified_at, discount_expires_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ");
+                    $stmt->execute([
+                        $form['name'],
+                        $email,
+                        $phone,
+                        $address,
+                        $notes,
+                        $form['status'],
+                        $discountCategory,
+                        $discountVerificationStatus,
+                        $discountIdType,
+                        $discountIdNumberEnc,
+                        $discountIdLast4,
+                        $discountVerificationStatus === 'verified' ? ($discountVerifiedAt ?? date('Y-m-d H:i:s')) : null,
+                        $discountExpiresAt,
+                    ]);
+                    setCustomerNotice('Customer added successfully.');
+                }
+                redirect(BASE_URL . '/modules/customers/customers.php');
+            } catch (PDOException $e) {
+                error_log('Customer save error: ' . $e->getMessage());
+                if ((string) $e->getCode() === '23000') {
+                    $errors[] = 'A customer with this name or email already exists.';
+                } else {
+                    $errors[] = 'Failed to save customer. Please try again.';
+                }
             }
         }
     }
 
     $formKey = $isEdit ? 'edit' : 'add';
+    unset($form['discount_id_number']);
     $_SESSION['customer_form_errors'] = [$formKey => $errors];
     $_SESSION['customer_form_data'] = [$formKey => $form];
     setCustomerNotice('Please correct the highlighted fields.', 'error');
@@ -326,9 +499,15 @@ if (!in_array($purchaseFilter, ['with_orders', 'no_orders'], true)) {
     $purchaseFilter = '';
 }
 
-$hasFilters = $search !== '' || $statusFilter !== '' || $purchaseFilter !== '';
+$discountCategoryFilter = customerRequestString($_GET, 'discount_category');
+if (!array_key_exists($discountCategoryFilter, customerDiscountEligibilityCategories())) {
+    $discountCategoryFilter = '';
+}
+
+$hasFilters = $search !== '' || $statusFilter !== '' || $purchaseFilter !== '' || $discountCategoryFilter !== '';
 $statusOptions = ['active' => 'Active', 'inactive' => 'Inactive'];
 $purchaseOptions = ['with_orders' => 'With Purchases', 'no_orders' => 'No Purchases'];
+$discountCategoryOptions = customerDiscountEligibilityCategories();
 
 $stats = [
     'total' => 0,
@@ -338,16 +517,15 @@ $stats = [
 ];
 
 try {
-    $statusRows = $pdo->query("SELECT status FROM customers")->fetchAll();
-    $stats['total'] = count($statusRows);
-
-    foreach ($statusRows as $statusRow) {
-        if ($statusRow['status'] === 'active') {
-            $stats['active']++;
-        } else {
-            $stats['inactive']++;
-        }
-    }
+    $statusStats = $pdo->query("
+        SELECT COUNT(*) AS total,
+               COALESCE(SUM(status = 'active'), 0) AS active,
+               COALESCE(SUM(status = 'inactive'), 0) AS inactive
+        FROM customers
+    ")->fetch();
+    $stats['total'] = (int) ($statusStats['total'] ?? 0);
+    $stats['active'] = (int) ($statusStats['active'] ?? 0);
+    $stats['inactive'] = (int) ($statusStats['inactive'] ?? 0);
 } catch (PDOException $e) {
     error_log('Customer stats error: ' . $e->getMessage());
     setCustomerNotice('Failed to load customer statistics. Please try again.', 'error');
@@ -358,9 +536,19 @@ try {
         SELECT COUNT(*)
         FROM customers c
         WHERE EXISTS (
-            SELECT 1 FROM orders o
-            WHERE o.customer_id = c.customer_id
-               OR (o.customer_id IS NULL AND o.customer_name = c.name)
+            SELECT 1
+            FROM orders o
+            LEFT JOIN (
+                SELECT order_id,
+                       SUM(CASE WHEN payment_status = 'paid' AND amount > 0 THEN amount ELSE 0 END) AS paid_amount,
+                       COUNT(*) AS transaction_count
+                FROM transactions
+                GROUP BY order_id
+            ) payment_summary ON payment_summary.order_id = o.order_id
+            WHERE (o.customer_id = c.customer_id
+                   OR (o.customer_id IS NULL AND o.customer_name = c.name))
+              AND (COALESCE(payment_summary.paid_amount, 0) > 0
+                   OR (COALESCE(payment_summary.transaction_count, 0) = 0 AND o.status = 'completed'))
         )
     ")->fetchColumn();
 } catch (PDOException $e) {
@@ -368,24 +556,57 @@ try {
     setCustomerNotice('Failed to load customer statistics. Please try again.', 'error');
 }
 
+$customerActivitySql = "
+    SELECT COALESCE(o.customer_id, legacy_customer.customer_id) AS customer_id,
+           COUNT(*) AS order_count,
+           SUM(
+               CASE
+                   WHEN COALESCE(payment_summary.paid_amount, 0) > 0 THEN payment_summary.paid_amount
+                   WHEN COALESCE(payment_summary.transaction_count, 0) = 0 AND o.status = 'completed' THEN o.total_amount
+                   ELSE 0
+               END
+           ) AS total_spent,
+           SUM(
+               CASE
+                   WHEN COALESCE(payment_summary.paid_amount, 0) > 0
+                     OR (COALESCE(payment_summary.transaction_count, 0) = 0 AND o.status = 'completed')
+                   THEN 1 ELSE 0
+               END
+           ) AS purchase_count,
+           MAX(
+               CASE
+                   WHEN COALESCE(payment_summary.paid_amount, 0) > 0
+                     OR (COALESCE(payment_summary.transaction_count, 0) = 0 AND o.status = 'completed')
+                   THEN o.created_at
+                   ELSE NULL
+               END
+           ) AS last_purchase_at
+    FROM orders o
+    LEFT JOIN customers legacy_customer
+           ON o.customer_id IS NULL AND legacy_customer.name = o.customer_name
+    LEFT JOIN (
+        SELECT order_id,
+               SUM(CASE WHEN payment_status = 'paid' AND amount > 0 THEN amount ELSE 0 END) AS paid_amount,
+               COUNT(*) AS transaction_count
+        FROM transactions
+        GROUP BY order_id
+    ) payment_summary ON payment_summary.order_id = o.order_id
+    WHERE COALESCE(o.customer_id, legacy_customer.customer_id) IS NOT NULL
+    GROUP BY COALESCE(o.customer_id, legacy_customer.customer_id)
+";
+
 $customerSql = "
     SELECT c.*,
-           (
-               SELECT COUNT(*) FROM orders o
-               WHERE o.customer_id = c.customer_id
-                  OR (o.customer_id IS NULL AND o.customer_name = c.name)
-           ) AS order_count,
-           (
-               SELECT COALESCE(SUM(o.total_amount), 0) FROM orders o
-               WHERE o.customer_id = c.customer_id
-                  OR (o.customer_id IS NULL AND o.customer_name = c.name)
-           ) AS total_spent,
-           (
-               SELECT MAX(o.created_at) FROM orders o
-               WHERE o.customer_id = c.customer_id
-                  OR (o.customer_id IS NULL AND o.customer_name = c.name)
-           ) AS last_order_at
+           COALESCE(activity.order_count, 0) AS order_count,
+           COALESCE(activity.total_spent, 0) AS total_spent,
+           COALESCE(activity.purchase_count, 0) AS purchase_count,
+           CASE WHEN COALESCE(activity.purchase_count, 0) > 0
+                THEN activity.total_spent / activity.purchase_count
+                ELSE 0
+           END AS average_order_value,
+           activity.last_purchase_at
     FROM customers c
+    LEFT JOIN ($customerActivitySql) activity ON activity.customer_id = c.customer_id
     WHERE 1 = 1
 ";
 $customerParams = [];
@@ -400,10 +621,15 @@ if ($statusFilter !== '') {
     $customerParams[':status'] = $statusFilter;
 }
 
+if ($discountCategoryFilter !== '') {
+    $customerSql .= " AND c.discount_category = :discount_category";
+    $customerParams[':discount_category'] = $discountCategoryFilter;
+}
+
 if ($purchaseFilter === 'with_orders') {
-    $customerSql .= " HAVING order_count > 0";
+    $customerSql .= " HAVING purchase_count > 0";
 } elseif ($purchaseFilter === 'no_orders') {
-    $customerSql .= " HAVING order_count = 0";
+    $customerSql .= " HAVING purchase_count = 0";
 }
 
 $customerSql .= " ORDER BY c.status ASC, c.name ASC";
@@ -521,6 +747,12 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                     <option value="<?= htmlspecialchars($purchaseValue) ?>" <?= $purchaseFilter === $purchaseValue ? 'selected' : '' ?>><?= htmlspecialchars($purchaseLabel) ?></option>
                 <?php endforeach; ?>
             </select>
+            <select name="discount_category" class="supplier-filter-select customer-filter-select" aria-label="Filter by discount category">
+                <option value="">All Discount Categories</option>
+                <?php foreach ($discountCategoryOptions as $categoryValue => $categoryLabel): ?>
+                    <option value="<?= htmlspecialchars($categoryValue) ?>" <?= $discountCategoryFilter === $categoryValue ? 'selected' : '' ?>><?= htmlspecialchars($categoryLabel) ?></option>
+                <?php endforeach; ?>
+            </select>
             <div class="supplier-filter-actions customer-filter-actions">
                 <button type="submit" class="btn-outline supplier-filter-btn customer-filter-btn">Filter</button>
                 <?php if ($hasFilters): ?>
@@ -538,13 +770,14 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                 <table class="table supplier-table customer-table">
                     <thead>
                         <tr>
-                            <th>ID</th>
                             <th>Customer</th>
-                            <th>Contact</th>
-                            <th>Address</th>
-                            <th>Purchases</th>
+                            <th>Contact Information</th>
+                            <th>Total Orders</th>
+                            <th>Total Amount Spent</th>
+                            <th>Average Order Value</th>
+                            <th>Last Purchase</th>
+                            <th>Discount Category</th>
                             <th>Status</th>
-                            <th>Dates</th>
                             <th class="table-actions-heading">Actions</th>
                         </tr>
                     </thead>
@@ -553,50 +786,51 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                             <?php
                             $isActive = $customer['status'] === 'active';
                             $orderCount = (int) $customer['order_count'];
-                            $address = trim((string) ($customer['address'] ?? ''));
+                            $phone = trim((string) ($customer['phone'] ?? ''));
+                            $email = trim((string) ($customer['email'] ?? ''));
                             ?>
                             <tr>
-                                <td><?= (int) $customer['customer_id'] ?></td>
                                 <td>
                                     <div class="customer-name"><?= htmlspecialchars($customer['name']) ?></div>
-                                    <div class="supplier-meta"><?= $customer['email'] !== null && $customer['email'] !== '' ? htmlspecialchars($customer['email']) : 'No email on file' ?></div>
+                                    <div class="supplier-meta">Customer #<?= (int) $customer['customer_id'] ?></div>
                                 </td>
                                 <td>
                                     <div class="customer-contact">
-                                        <span><?= $customer['phone'] !== null && $customer['phone'] !== '' ? htmlspecialchars($customer['phone']) : '—' ?></span>
-                                        <span class="supplier-meta"><?= $orderCount > 0 ? 'Registered buyer' : 'No purchases yet' ?></span>
+                                        <span><?= $phone !== '' ? htmlspecialchars($phone) : 'Not provided' ?></span>
+                                        <span class="supplier-meta"><?= $email !== '' ? htmlspecialchars($email) : 'Not provided' ?></span>
                                     </div>
                                 </td>
                                 <td>
-                                    <span class="customer-address"><?= $address !== '' ? htmlspecialchars($address) : '—' ?></span>
+                                    <span class="customer-metric"><?= $orderCount ?></span>
                                 </td>
                                 <td>
-                                    <div class="customer-purchases">
-                                        <span class="supplier-ingredient-count"><?= $orderCount ?></span>
-                                        <span class="supplier-meta">order<?= $orderCount === 1 ? '' : 's' ?> · ₱<?= customerMoney($customer['total_spent']) ?></span>
-                                        <?php if ($customer['last_order_at']): ?>
-                                            <span class="supplier-meta">Last: <?= customerDate($customer['last_order_at']) ?></span>
-                                        <?php endif; ?>
-                                    </div>
+                                    <span class="customer-metric">₱<?= customerMoney($customer['total_spent']) ?></span>
+                                </td>
+                                <td>
+                                    <span class="customer-metric">₱<?= customerMoney($customer['average_order_value']) ?></span>
+                                    <span class="supplier-meta">per purchase</span>
+                                </td>
+                                <td>
+                                    <span><?= $customer['last_purchase_at'] ? customerDate($customer['last_purchase_at']) : 'Not provided' ?></span>
+                                </td>
+                                <td>
+                                    <span class="badge customer-discount-category"><?= htmlspecialchars($discountCategoryOptions[$customer['discount_category']] ?? 'Regular Customer') ?></span>
+                                    <?php if ($customer['discount_category'] !== 'regular'): ?>
+                                        <span class="supplier-meta"><?= htmlspecialchars(ucfirst(str_replace('_', ' ', $customer['discount_verification_status']))) ?></span>
+                                    <?php endif; ?>
                                 </td>
                                 <td>
                                     <span class="badge <?= $isActive ? 'badge-instock' : 'badge-inactive' ?>"><?= $isActive ? 'Active' : 'Inactive' ?></span>
-                                </td>
-                                <td>
-                                    <div class="supplier-dates">
-                                        <span>Added: <?= customerDate($customer['created_at'], true) ?></span>
-                                        <span>Updated: <?= customerDate($customer['updated_at'], true) ?></span>
-                                    </div>
                                 </td>
                                 <td>
                                     <div class="row-actions">
                                         <a class="btn-icon" href="<?= BASE_URL ?>/modules/customers/customer_details.php?id=<?= (int) $customer['customer_id'] ?>" title="View customer details" aria-label="View <?= htmlspecialchars($customer['name']) ?>">
                                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                                         </a>
-                                        <button type="button" class="edit-row-btn" title="Edit customer" aria-label="Edit <?= htmlspecialchars($customer['name']) ?>" data-edit-customer data-id="<?= (int) $customer['customer_id'] ?>" data-name="<?= htmlspecialchars($customer['name'], ENT_QUOTES) ?>" data-email="<?= htmlspecialchars($customer['email'] ?? '', ENT_QUOTES) ?>" data-phone="<?= htmlspecialchars($customer['phone'] ?? '', ENT_QUOTES) ?>" data-address="<?= htmlspecialchars($customer['address'] ?? '', ENT_QUOTES) ?>" data-notes="<?= htmlspecialchars($customer['notes'] ?? '', ENT_QUOTES) ?>" data-status="<?= htmlspecialchars($customer['status'], ENT_QUOTES) ?>">
+                                        <button type="button" class="edit-row-btn" title="Edit customer" aria-label="Edit <?= htmlspecialchars($customer['name']) ?>" data-edit-customer data-id="<?= (int) $customer['customer_id'] ?>" data-name="<?= htmlspecialchars($customer['name'], ENT_QUOTES) ?>" data-email="<?= htmlspecialchars($customer['email'] ?? '', ENT_QUOTES) ?>" data-phone="<?= htmlspecialchars($customer['phone'] ?? '', ENT_QUOTES) ?>" data-address="<?= htmlspecialchars($customer['address'] ?? '', ENT_QUOTES) ?>" data-notes="<?= htmlspecialchars($customer['notes'] ?? '', ENT_QUOTES) ?>" data-status="<?= htmlspecialchars($customer['status'], ENT_QUOTES) ?>" data-discount-category="<?= htmlspecialchars($customer['discount_category'], ENT_QUOTES) ?>" data-discount-verification-status="<?= htmlspecialchars($customer['discount_verification_status'], ENT_QUOTES) ?>" data-discount-id-type="<?= htmlspecialchars($customer['discount_id_type'] ?? '', ENT_QUOTES) ?>" data-discount-id-last4="<?= htmlspecialchars($customer['discount_id_last4'] ?? '', ENT_QUOTES) ?>" data-discount-verified-at="<?= htmlspecialchars(!empty($customer['discount_verified_at']) ? substr((string) $customer['discount_verified_at'], 0, 10) : '', ENT_QUOTES) ?>" data-discount-expires-at="<?= htmlspecialchars($customer['discount_expires_at'] ?? '', ENT_QUOTES) ?>">
                                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>
                                         </button>
-                                        <form method="post" class="inline-delete-form" action="<?= BASE_URL ?>/modules/customers/customers.php"<?= $isActive ? ' onsubmit="return confirm(\'Deactivate this customer? Existing orders and history will be preserved.\');"' : '' ?>>
+                                        <form method="post" class="inline-delete-form" action="<?= BASE_URL ?>/modules/customers/customers.php" data-confirm="<?= $isActive ? 'Deactivate this customer? Existing orders and purchase history will be preserved.' : 'Activate this customer?' ?>">
                                             <?= customerCsrfField() ?>
                                             <input type="hidden" name="action" value="toggle_customer_status">
                                             <input type="hidden" name="customer_id" value="<?= (int) $customer['customer_id'] ?>">
@@ -644,11 +878,15 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
 
                 <div class="form-grid">
                     <div class="form-group">
-                        <label for="addCustomerName">Customer Name</label>
-                        <input type="text" id="addCustomerName" name="name" maxlength="100" value="<?= htmlspecialchars($addForm['name']) ?>" required>
+                        <label for="addCustomerFirstName">First Name</label>
+                        <input type="text" id="addCustomerFirstName" name="first_name" maxlength="50" value="<?= htmlspecialchars($addForm['first_name'] ?? '') ?>" required>
                     </div>
                     <div class="form-group">
-                        <label for="addCustomerPhone">Contact Number</label>
+                        <label for="addCustomerLastName">Last Name</label>
+                        <input type="text" id="addCustomerLastName" name="last_name" maxlength="50" value="<?= htmlspecialchars($addForm['last_name'] ?? '') ?>" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="addCustomerPhone">Phone Number</label>
                         <input type="tel" id="addCustomerPhone" name="phone" maxlength="20" value="<?= htmlspecialchars($addForm['phone']) ?>" placeholder="+63 912 345 6789">
                     </div>
                     <div class="form-group full">
@@ -662,6 +900,48 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                     <div class="form-group full">
                         <label for="addCustomerNotes">Notes</label>
                         <textarea id="addCustomerNotes" name="notes" rows="2" maxlength="2000"><?= htmlspecialchars($addForm['notes']) ?></textarea>
+                    </div>
+                    <div class="form-group full customer-eligibility-section">
+                        <h3>Discount Eligibility</h3>
+                        <?php if ($canManageCustomerDiscounts): ?>
+                            <p>Eligibility changes are administrator-only. ID numbers are encrypted at rest and never shown again after saving.</p>
+                            <div class="form-grid">
+                                <div class="form-group">
+                                    <label for="addCustomerDiscountCategory">Discount Category</label>
+                                    <select id="addCustomerDiscountCategory" name="discount_category">
+                                        <?php foreach ($discountCategoryOptions as $categoryValue => $categoryLabel): ?>
+                                            <option value="<?= htmlspecialchars($categoryValue) ?>" <?= ($addForm['discount_category'] ?? 'regular') === $categoryValue ? 'selected' : '' ?>><?= htmlspecialchars($categoryLabel) ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+                                <div class="form-group">
+                                    <label for="addCustomerVerificationStatus">Verification Status</label>
+                                    <select id="addCustomerVerificationStatus" name="discount_verification_status">
+                                        <?php foreach (['not_verified' => 'Not Verified', 'pending' => 'Pending', 'verified' => 'Verified'] as $verificationValue => $verificationLabel): ?>
+                                            <option value="<?= $verificationValue ?>" <?= ($addForm['discount_verification_status'] ?? 'not_verified') === $verificationValue ? 'selected' : '' ?>><?= $verificationLabel ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+                                <div class="form-group">
+                                    <label for="addCustomerDiscountIdType">ID Type</label>
+                                    <input type="text" id="addCustomerDiscountIdType" name="discount_id_type" maxlength="50" value="<?= htmlspecialchars($addForm['discount_id_type'] ?? '') ?>" placeholder="Senior Citizen ID, PWD ID...">
+                                </div>
+                                <div class="form-group">
+                                    <label for="addCustomerDiscountIdNumber">ID Number (optional)</label>
+                                    <input type="password" id="addCustomerDiscountIdNumber" name="discount_id_number" maxlength="100" autocomplete="new-password">
+                                </div>
+                                <div class="form-group">
+                                    <label for="addCustomerVerifiedAt">Verification Date</label>
+                                    <input type="date" id="addCustomerVerifiedAt" name="discount_verified_at" value="<?= htmlspecialchars($addForm['discount_verified_at'] ?? date('Y-m-d')) ?>">
+                                </div>
+                                <div class="form-group">
+                                    <label for="addCustomerExpiresAt">Expiration Date (optional)</label>
+                                    <input type="date" id="addCustomerExpiresAt" name="discount_expires_at" value="<?= htmlspecialchars($addForm['discount_expires_at'] ?? '') ?>">
+                                </div>
+                            </div>
+                        <?php else: ?>
+                            <p>New customers are added as Regular. An administrator can update discount eligibility after verifying the required documentation.</p>
+                        <?php endif; ?>
                     </div>
                 </div>
             </div>
@@ -721,6 +1001,49 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                         <label for="editCustomerNotes">Notes</label>
                         <textarea id="editCustomerNotes" name="notes" rows="2" maxlength="2000"><?= htmlspecialchars($editForm['notes'] ?? '') ?></textarea>
                     </div>
+                    <?php if ($canManageCustomerDiscounts): ?>
+                        <div class="form-group full customer-eligibility-section">
+                            <h3>Discount Eligibility</h3>
+                            <p>Eligibility changes are administrator-only. ID numbers are encrypted at rest; leave the ID field blank to keep the current number<?= !empty($editForm['discount_id_last4']) ? ' (ending in ' . htmlspecialchars((string) $editForm['discount_id_last4']) . ')' : '' ?>.</p>
+                            <div class="form-grid">
+                                <div class="form-group">
+                                    <label for="editCustomerDiscountCategory">Discount Category</label>
+                                    <select id="editCustomerDiscountCategory" name="discount_category">
+                                        <?php foreach ($discountCategoryOptions as $categoryValue => $categoryLabel): ?>
+                                            <option value="<?= htmlspecialchars($categoryValue) ?>" <?= ($editForm['discount_category'] ?? 'regular') === $categoryValue ? 'selected' : '' ?>><?= htmlspecialchars($categoryLabel) ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+                                <div class="form-group">
+                                    <label for="editCustomerVerificationStatus">Verification Status</label>
+                                    <select id="editCustomerVerificationStatus" name="discount_verification_status">
+                                        <?php foreach (['not_verified' => 'Not Verified', 'pending' => 'Pending', 'verified' => 'Verified'] as $verificationValue => $verificationLabel): ?>
+                                            <option value="<?= $verificationValue ?>" <?= ($editForm['discount_verification_status'] ?? 'not_verified') === $verificationValue ? 'selected' : '' ?>><?= $verificationLabel ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+                                <div class="form-group">
+                                    <label for="editCustomerDiscountIdType">ID Type</label>
+                                    <input type="text" id="editCustomerDiscountIdType" name="discount_id_type" maxlength="50" value="<?= htmlspecialchars($editForm['discount_id_type'] ?? '') ?>">
+                                </div>
+                                <div class="form-group">
+                                    <label for="editCustomerDiscountIdNumber">Replace ID Number (optional)</label>
+                                    <input type="password" id="editCustomerDiscountIdNumber" name="discount_id_number" maxlength="100" autocomplete="new-password">
+                                </div>
+                                <div class="form-group">
+                                    <label for="editCustomerVerifiedAt">Verification Date</label>
+                                    <input type="date" id="editCustomerVerifiedAt" name="discount_verified_at" value="<?= htmlspecialchars(!empty($editForm['discount_verified_at']) ? substr((string) $editForm['discount_verified_at'], 0, 10) : date('Y-m-d')) ?>">
+                                </div>
+                                <div class="form-group">
+                                    <label for="editCustomerExpiresAt">Expiration Date (optional)</label>
+                                    <input type="date" id="editCustomerExpiresAt" name="discount_expires_at" value="<?= htmlspecialchars($editForm['discount_expires_at'] ?? '') ?>">
+                                </div>
+                                <?php if (!empty($editForm['discount_id_last4'])): ?>
+                                    <label class="customer-clear-id"><input type="checkbox" name="clear_discount_id" value="1"> Clear saved ID number</label>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+                    <?php endif; ?>
                 </div>
             </div>
             <div class="modal-footer">
@@ -788,6 +1111,58 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
     var editModal = document.getElementById('editCustomerModal');
     var editModalControls = setupModal(editModal);
     var editForm = editModal ? editModal.querySelector('form') : null;
+    var editStatusField = editForm ? editForm.elements['status'] : null;
+
+    if (editStatusField) {
+        editStatusField.dataset.previousStatus = editStatusField.value;
+        editStatusField.addEventListener('change', function () {
+            var previousStatus = editStatusField.dataset.previousStatus || 'active';
+            var nextStatus = editStatusField.value;
+            if (nextStatus === previousStatus) {
+                return;
+            }
+
+            var confirmation = nextStatus === 'inactive'
+                ? 'Deactivate this customer? Existing orders and purchase history will be preserved.'
+                : 'Activate this customer?';
+            if (!window.confirm(confirmation)) {
+                editStatusField.value = previousStatus;
+                return;
+            }
+            editStatusField.dataset.previousStatus = nextStatus;
+        });
+    }
+
+    var addCustomerForm = addModal ? addModal.querySelector('form') : null;
+    if (addCustomerForm) {
+        addCustomerForm.addEventListener('submit', function (event) {
+            var category = addCustomerForm.elements['discount_category']?.value || 'regular';
+            var verification = addCustomerForm.elements['discount_verification_status']?.value || 'not_verified';
+            if (category !== 'regular' && !window.confirm('Add this customer with ' + category + ' discount eligibility set to ' + verification + '?')) {
+                event.preventDefault();
+            }
+        });
+    }
+
+    if (editForm) {
+        editForm.addEventListener('submit', function (event) {
+            var categoryField = editForm.elements['discount_category'];
+            if (!categoryField || !editForm.dataset.originalDiscountCategory) {
+                return;
+            }
+            var category = categoryField.value;
+            var changed = category !== editForm.dataset.originalDiscountCategory
+                || editForm.elements['discount_verification_status'].value !== editForm.dataset.originalDiscountStatus
+                || editForm.elements['discount_id_type'].value !== editForm.dataset.originalDiscountIdType
+                || editForm.elements['discount_verified_at'].value !== editForm.dataset.originalDiscountVerifiedAt
+                || editForm.elements['discount_expires_at'].value !== editForm.dataset.originalDiscountExpiry
+                || !!editForm.elements['discount_id_number'].value
+                || !!editForm.elements['clear_discount_id']?.checked;
+            if (changed && !window.confirm('Update this customer’s discount eligibility? Only verified, current eligibility can be used in POS.')) {
+                event.preventDefault();
+            }
+        });
+    }
 
     document.querySelectorAll('[data-edit-customer]').forEach(function (button) {
         button.addEventListener('click', function () {
@@ -803,6 +1178,24 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
             fields['address'].value = button.dataset.address || '';
             fields['notes'].value = button.dataset.notes || '';
             fields['status'].value = button.dataset.status || 'active';
+            fields['status'].dataset.previousStatus = fields['status'].value;
+            if (fields['discount_category']) fields['discount_category'].value = button.dataset.discountCategory || 'regular';
+            if (fields['discount_verification_status']) fields['discount_verification_status'].value = button.dataset.discountVerificationStatus || 'not_verified';
+            if (fields['discount_id_type']) fields['discount_id_type'].value = button.dataset.discountIdType || '';
+            if (fields['discount_verified_at']) fields['discount_verified_at'].value = button.dataset.discountVerifiedAt || new Date().toISOString().slice(0, 10);
+            if (fields['discount_expires_at']) fields['discount_expires_at'].value = button.dataset.discountExpiresAt || '';
+            if (fields['clear_discount_id']) fields['clear_discount_id'].checked = false;
+            editForm.dataset.originalDiscountCategory = button.dataset.discountCategory || 'regular';
+            editForm.dataset.originalDiscountStatus = button.dataset.discountVerificationStatus || 'not_verified';
+            editForm.dataset.originalDiscountIdType = button.dataset.discountIdType || '';
+            editForm.dataset.originalDiscountVerifiedAt = button.dataset.discountVerifiedAt || '';
+            editForm.dataset.originalDiscountExpiry = button.dataset.discountExpiresAt || '';
+            var idHint = editModal.querySelector('.customer-eligibility-section p');
+            if (idHint) {
+                idHint.textContent = 'Eligibility changes are administrator-only. ID numbers are encrypted at rest; leave the ID field blank to keep the current number'
+                    + (button.dataset.discountIdLast4 ? ' (ending in ' + button.dataset.discountIdLast4 + ')' : '')
+                    + '.';
+            }
 
             var errorBox = editModal.querySelector('.form-errors');
             if (errorBox) {

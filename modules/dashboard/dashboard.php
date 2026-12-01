@@ -136,6 +136,11 @@ $bestSellers = $pdo->query("
     LIMIT 5
 ")->fetchAll();
 
+$bestSellerMaxUnits = 1;
+foreach ($bestSellers as $sellerRow) {
+    $bestSellerMaxUnits = max($bestSellerMaxUnits, (int) $sellerRow['units']);
+}
+
 $chartRows = $pdo->query("
     SELECT DATE(t.created_at) AS day, SUM(t.amount) AS revenue, COUNT(DISTINCT t.order_id) AS orders
     FROM ({$paidOrderSubquery}) pt
@@ -217,12 +222,35 @@ for ($m = 1; $m <= 12; $m++) {
     ];
 }
 
+$weekOrders = (int) array_sum(array_column($chartData['week'], 'orders'));
+$weekRevenue = (float) array_sum(array_column($chartData['week'], 'revenue'));
+$weekMaxOrders = 1;
+foreach ($chartData['week'] as $weekPoint) {
+    $weekMaxOrders = max($weekMaxOrders, (int) $weekPoint['orders']);
+}
+
+$ordersToday = (int) $orderStats['orders_today'];
+$completedToday = (int) $orderStats['completed_today'];
+$orderPulsePercent = $ordersToday > 0 ? (int) round(($completedToday / $ordersToday) * 100) : 0;
+$orderPulsePercent = max(0, min(100, $orderPulsePercent));
+$ringCircumference = 2 * M_PI * 40;
+$orderPulseDash = $ringCircumference * ($orderPulsePercent / 100);
+
+$pantryTotal = (int) $inventoryStats['total_ingredients'];
+$pantryIn = (int) $inventoryStats['in_stock'];
+$pantryLow = (int) $inventoryStats['low_stock'];
+$pantryOut = (int) $inventoryStats['out_of_stock'];
+$pantryBase = max(1, $pantryTotal);
+$pantryInPercent = $pantryTotal > 0 ? round(($pantryIn / $pantryBase) * 100, 1) : 0;
+$pantryLowPercent = $pantryTotal > 0 ? round(($pantryLow / $pantryBase) * 100, 1) : 0;
+$pantryOutPercent = $pantryTotal > 0 ? max(0, round(100 - $pantryInPercent - $pantryLowPercent, 1)) : 0;
+
 $paymentColors = [
-    'cash' => '#c97b50',
-    'qrph' => '#7da184',
-    'gcash' => '#d8a64b',
-    'card' => '#8f7bb3',
-    'maya' => '#cf6f68',
+    'cash' => '#d8957a',
+    'qrph' => '#91bfa9',
+    'gcash' => '#e9c27e',
+    'card' => '#ac9bd3',
+    'maya' => '#e3a2a8',
 ];
 $paymentLabels = [
     'cash' => 'Cash',
@@ -407,8 +435,10 @@ $page_title = 'Dashboard';
 require_once __DIR__ . '/../../includes/dashboard_header.php';
 ?>
 
+<link href="<?= BASE_URL ?>/assets/payment-breakdown/payment-breakdown.css?v=<?= @filemtime(__DIR__ . '/../../assets/payment-breakdown/payment-breakdown.css') ?: '1' ?>" rel="stylesheet">
+
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;600;700;800&family=Poppins:wght@400;500;600;700&display=swap');
 
 body.dashboard-page {
     --dash-cream: #fbf7f1;
@@ -424,6 +454,14 @@ body.dashboard-page {
     --dash-warn-soft: #fbedd9;
     --dash-danger: #cf6f68;
     --dash-danger-soft: #f9e3e1;
+    --dash-lilac: #9a85bd;
+    --dash-lilac-soft: #f0eafb;
+    --dash-sky: #7f9fc4;
+    --dash-sky-soft: #e8f1fb;
+    --dash-pink: #d98fa4;
+    --dash-pink-soft: #fbe9ef;
+    --dash-mint: #8fbdae;
+    --dash-mint-soft: #e8f5ef;
     --dash-line: rgba(139, 105, 78, 0.13);
     --dash-shadow: 0 14px 36px rgba(88, 58, 36, 0.08);
     --dash-radius: 22px;
@@ -1224,6 +1262,620 @@ body.dashboard-page .dash-notif-tone.warn { background: var(--dash-warn); }
 body.dashboard-page .dash-notif-tone.danger { background: var(--dash-danger); }
 body.dashboard-page .dash-notif-tone.info { background: #6a86ad; }
 
+body.dashboard-page .dash-hero::before {
+    animation: dashOrbit 28s linear infinite;
+}
+
+body.dashboard-page .dash-hero::after {
+    position: absolute;
+    top: -84px;
+    right: 7%;
+    width: 230px;
+    height: 230px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(206, 188, 235, 0.42) 0%, rgba(255, 255, 255, 0) 68%);
+    filter: blur(8px);
+    content: '';
+    pointer-events: none;
+    animation: dashBlobFloat 10s ease-in-out infinite;
+}
+
+body.dashboard-page .dash-hero h1 span {
+    transform-origin: 50% 80%;
+    animation: dashCupBounce 3.6s ease-in-out infinite;
+}
+
+body.dashboard-page .dash-eyebrow svg {
+    animation: dashIconFloat 4.8s ease-in-out infinite;
+}
+
+body.dashboard-page .dash-hero-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 18px;
+}
+
+body.dashboard-page .dash-hero-mascot {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: 0 0 118px;
+    width: 118px;
+    height: 118px;
+}
+
+body.dashboard-page .dash-hero-mascot img {
+    position: relative;
+    z-index: 1;
+    width: 92px;
+    height: 92px;
+    filter: drop-shadow(0 16px 22px rgba(94, 58, 34, 0.22));
+    animation: dashMascotFloat 4.8s ease-in-out infinite;
+}
+
+body.dashboard-page .dash-mascot-halo {
+    position: absolute;
+    inset: 8px;
+    border-radius: 50%;
+    background: conic-gradient(from 0deg, rgba(246, 210, 180, 0.58), rgba(231, 215, 248, 0.5), rgba(210, 235, 222, 0.55), rgba(246, 210, 180, 0.58));
+    filter: blur(10px);
+    animation: dashHaloSpin 12s linear infinite;
+}
+
+body.dashboard-page .dash-hero-mascot::before {
+    position: absolute;
+    inset: 2px;
+    border: 1px dashed rgba(201, 123, 80, 0.38);
+    border-radius: 50%;
+    content: '';
+    animation: dashOrbit 20s linear infinite;
+}
+
+body.dashboard-page .dash-hero-mascot::after {
+    position: absolute;
+    top: 4px;
+    right: 18px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--dash-lilac);
+    box-shadow: 0 0 0 5px rgba(154, 133, 189, 0.12);
+    content: '';
+    animation: dashTwinkle 3.2s ease-in-out infinite;
+}
+
+body.dashboard-page .dash-mascot-spark {
+    position: absolute;
+    z-index: 2;
+    color: #cf9d58;
+    font-size: 16px;
+    line-height: 1;
+    text-shadow: 0 2px 8px rgba(84, 49, 27, 0.14);
+    animation: dashTwinkle 2.8s ease-in-out infinite;
+}
+
+body.dashboard-page .dash-mascot-spark--one {
+    top: 12px;
+    left: 10px;
+    animation-delay: 0.3s;
+}
+
+body.dashboard-page .dash-mascot-spark--two {
+    right: 8px;
+    bottom: 14px;
+    font-size: 12px;
+    animation-delay: 1.1s;
+}
+
+body.dashboard-page .dash-signals {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+}
+
+body.dashboard-page .dash-signal {
+    position: relative;
+    overflow: hidden;
+    min-height: 192px;
+    padding: 17px 18px;
+    border: 1px solid rgba(255, 255, 255, 0.9);
+    border-radius: 22px;
+    box-shadow: var(--dash-shadow);
+    animation: dashCardIn 0.55s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+    transition: transform 0.24s ease, box-shadow 0.24s ease;
+}
+
+body.dashboard-page .dash-signal--rhythm {
+    background: linear-gradient(145deg, #fff7ef 0%, #f8ecf6 58%, #eef4f0 100%);
+}
+
+body.dashboard-page .dash-signal--pulse {
+    background: linear-gradient(145deg, #f4f9f0 0%, #e9f2fb 58%, #f6f0fb 100%);
+    animation-delay: 0.08s;
+}
+
+body.dashboard-page .dash-signal--pantry {
+    background: linear-gradient(145deg, #fff8e9 0%, #fdeef2 60%, #f2eefb 100%);
+    animation-delay: 0.16s;
+}
+
+body.dashboard-page .dash-signal:hover {
+    box-shadow: 0 20px 42px rgba(88, 58, 36, 0.14);
+    transform: translateY(-4px);
+}
+
+body.dashboard-page .dash-signal::before {
+    position: absolute;
+    top: -36px;
+    right: -30px;
+    width: 130px;
+    height: 130px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(255, 255, 255, 0.85) 0%, rgba(255, 255, 255, 0) 70%);
+    content: '';
+    pointer-events: none;
+}
+
+body.dashboard-page .dash-signal::after {
+    position: absolute;
+    top: 14px;
+    right: 16px;
+    color: rgba(185, 113, 63, 0.58);
+    font-size: 11px;
+    content: '✦';
+    animation: dashTwinkle 3.6s ease-in-out infinite;
+}
+
+body.dashboard-page .dash-signal-head {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--dash-muted);
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+}
+
+body.dashboard-page .dash-signal-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border: 1px solid rgba(255, 255, 255, 0.9);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.55);
+    box-shadow: 0 5px 14px -10px rgba(88, 58, 36, 0.3);
+    color: var(--dash-lilac);
+    animation: dashIconFloat 5.6s ease-in-out infinite;
+}
+
+body.dashboard-page .dash-signal--pulse .dash-signal-icon {
+    color: var(--dash-sage);
+    animation-delay: 0.6s;
+}
+
+body.dashboard-page .dash-signal--pantry .dash-signal-icon {
+    color: #b98645;
+    animation-delay: 1.1s;
+}
+
+body.dashboard-page .dash-signal-icon svg {
+    width: 15px;
+    height: 15px;
+}
+
+body.dashboard-page .dash-signal-main {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    margin-top: 14px;
+}
+
+body.dashboard-page .dash-signal-main strong {
+    color: var(--dash-ink);
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: -1px;
+    line-height: 1;
+}
+
+body.dashboard-page .dash-signal-main span {
+    color: var(--dash-muted);
+    font-size: 10.5px;
+    font-weight: 600;
+}
+
+body.dashboard-page .dash-signal-copy {
+    position: relative;
+    z-index: 1;
+    margin: 5px 0 0;
+    color: var(--dash-muted);
+    font-size: 10.5px;
+    line-height: 1.4;
+}
+
+body.dashboard-page .dash-signal-bars {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    align-items: end;
+    gap: 5px;
+    height: 70px;
+    margin-top: 12px;
+}
+
+body.dashboard-page .dash-signal-bar-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    height: 100%;
+}
+
+body.dashboard-page .dash-signal-bar {
+    width: 100%;
+    max-width: 17px;
+    height: var(--bar-height);
+    max-height: calc(100% - 12px);
+    flex-shrink: 0;
+    border-radius: 999px 999px 4px 4px;
+    background: linear-gradient(180deg, #e2b7e8, #d28fb4 48%, #c97b50);
+    box-shadow: inset 0 1px rgba(255, 255, 255, 0.55), 0 3px 8px -5px rgba(88, 58, 36, 0.38);
+    transform-origin: bottom;
+    animation: dashBarGrow 0.8s cubic-bezier(0.2, 0.9, 0.25, 1.1) both;
+    animation-delay: calc(0.25s + var(--bar-delay));
+}
+
+body.dashboard-page .dash-signal-bar-col small {
+    color: var(--dash-muted);
+    font-size: 7.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+}
+
+body.dashboard-page .dash-pulse-layout {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-top: 12px;
+}
+
+body.dashboard-page .dash-signal-ring-wrap {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: 0 0 110px;
+    width: 110px;
+    height: 110px;
+}
+
+body.dashboard-page .dash-signal-ring {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    transform: rotate(-90deg);
+}
+
+body.dashboard-page .dash-ring-track {
+    stroke: rgba(125, 161, 132, 0.14);
+}
+
+body.dashboard-page .dash-ring-progress {
+    animation: dashRingDraw 1.3s cubic-bezier(0.2, 0.9, 0.25, 1) 0.35s both;
+}
+
+body.dashboard-page .dash-signal-ring-value {
+    position: relative;
+    z-index: 1;
+    color: var(--dash-ink);
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.6px;
+}
+
+body.dashboard-page .dash-pulse-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+body.dashboard-page .dash-pulse-copy strong {
+    color: var(--dash-ink);
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+}
+
+body.dashboard-page .dash-pulse-copy span {
+    color: var(--dash-muted);
+    font-size: 10px;
+    line-height: 1.5;
+}
+
+body.dashboard-page .dash-pantry-bar {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    gap: 2px;
+    height: 12px;
+    padding: 2px;
+    margin-top: 13px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.55);
+    box-shadow: inset 0 0 0 1px rgba(139, 105, 78, 0.08);
+}
+
+body.dashboard-page .dash-pantry-bar span {
+    display: block;
+    flex: 0 0 var(--seg);
+    height: 100%;
+    min-width: 0;
+    border-radius: 999px;
+    transform-origin: left;
+    animation: dashSegmentGrow 0.8s cubic-bezier(0.2, 0.9, 0.25, 1) 0.3s both;
+}
+
+body.dashboard-page .dash-pantry-bar .in {
+    background: linear-gradient(90deg, #a9d0ba, #7da184);
+}
+
+body.dashboard-page .dash-pantry-bar .low {
+    background: linear-gradient(90deg, #f2d7a5, #e0b16a);
+}
+
+body.dashboard-page .dash-pantry-bar .out {
+    background: linear-gradient(90deg, #f2b9b4, #d47c74);
+}
+
+body.dashboard-page .dash-pantry-legend {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 10px;
+    color: var(--dash-muted);
+    font-size: 9px;
+    font-weight: 600;
+}
+
+body.dashboard-page .dash-pantry-legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+body.dashboard-page .dash-pantry-legend i {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+}
+
+body.dashboard-page .dash-pantry-legend i.in { background: var(--dash-sage); }
+body.dashboard-page .dash-pantry-legend i.low { background: #e0b16a; }
+body.dashboard-page .dash-pantry-legend i.out { background: var(--dash-danger); }
+
+body.dashboard-page .dash-panel-icon--peach { background: linear-gradient(135deg, #fbe8dc, #f7d6e6); color: #b96f45; }
+body.dashboard-page .dash-panel-icon--pink { background: linear-gradient(135deg, #fde9ef, #f4dff2); color: #b96f87; }
+body.dashboard-page .dash-panel-icon--sage { background: linear-gradient(135deg, #e7f2e8, #e8f3ee); color: #5f805f; }
+body.dashboard-page .dash-panel-icon--sky { background: linear-gradient(135deg, #e8f1fb, #eef0fb); color: #6484ad; }
+body.dashboard-page .dash-panel-icon--butter { background: linear-gradient(135deg, #fbf0dc, #f9eadf); color: #a8843f; }
+body.dashboard-page .dash-panel-icon--lilac { background: linear-gradient(135deg, #efeafb, #e8ecfb); color: #7b68ad; }
+body.dashboard-page .dash-panel-icon--mint { background: linear-gradient(135deg, #e8f5ef, #edf4e6); color: #5f8f7c; }
+
+body.dashboard-page .dash-kpi {
+    animation: dashCardIn 0.55s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+
+body.dashboard-page .dash-kpi:nth-child(1) { animation-delay: 0.03s; }
+body.dashboard-page .dash-kpi:nth-child(2) { animation-delay: 0.07s; }
+body.dashboard-page .dash-kpi:nth-child(3) { animation-delay: 0.11s; }
+body.dashboard-page .dash-kpi:nth-child(4) { animation-delay: 0.15s; }
+body.dashboard-page .dash-kpi:nth-child(5) { animation-delay: 0.19s; }
+body.dashboard-page .dash-kpi:nth-child(6) { animation-delay: 0.23s; }
+
+body.dashboard-page .dash-kpi::after {
+    animation: dashKpiBlob 8s ease-in-out infinite;
+}
+
+body.dashboard-page .dash-kpi:hover .dash-kpi-icon {
+    animation: dashWiggle 0.55s ease;
+}
+
+body.dashboard-page .dash-panel {
+    position: relative;
+    animation: dashCardIn 0.55s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+
+body.dashboard-page .dash-panel::before {
+    position: absolute;
+    top: 0;
+    right: 24px;
+    left: 24px;
+    height: 2px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, transparent, rgba(201, 123, 80, 0.36), rgba(154, 133, 189, 0.28), transparent);
+    content: '';
+    opacity: 0.75;
+    pointer-events: none;
+}
+
+body.dashboard-page .dash-chart-line {
+    stroke-dasharray: 2400;
+    stroke-dashoffset: 2400;
+    animation: dashLineDraw 1.45s ease 0.25s forwards;
+}
+
+body.dashboard-page .dash-chart-area {
+    animation: dashAreaIn 0.8s ease 0.45s both;
+}
+
+body.dashboard-page .dash-chart-bar {
+    transform-box: fill-box;
+    transform-origin: center bottom;
+    animation: dashBarRise 0.75s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+
+body.dashboard-page .dash-chart-dot {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: dashDotPop 0.45s cubic-bezier(0.2, 0.9, 0.25, 1.15) 0.95s both;
+}
+
+body.dashboard-page #paymentDonut {
+    transform-origin: center;
+    animation: dashDonutIn 0.85s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+
+body.dashboard-page .dash-status-card {
+    animation: dashCardIn 0.5s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+
+body.dashboard-page .dash-status-card:nth-child(1) { animation-delay: 0.04s; }
+body.dashboard-page .dash-status-card:nth-child(2) { animation-delay: 0.08s; }
+body.dashboard-page .dash-status-card:nth-child(3) { animation-delay: 0.12s; }
+body.dashboard-page .dash-status-card:nth-child(4) { animation-delay: 0.16s; }
+body.dashboard-page .dash-status-card:nth-child(5) { animation-delay: 0.2s; }
+
+body.dashboard-page .dash-status-icon {
+    transition: transform 0.22s ease, box-shadow 0.22s ease;
+}
+
+body.dashboard-page .dash-status-card:hover .dash-status-icon {
+    box-shadow: 0 8px 18px -12px currentColor;
+    transform: rotate(-5deg) scale(1.08);
+}
+
+@keyframes dashCardIn {
+    from { opacity: 0; transform: translateY(10px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes dashOrbit {
+    to { transform: rotate(360deg); }
+}
+
+@keyframes dashBlobFloat {
+    0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+    50% { transform: translate3d(-12px, 16px, 0) scale(1.08); }
+}
+
+@keyframes dashCupBounce {
+    0%, 100% { transform: rotate(-12deg) translateY(0); }
+    50% { transform: rotate(-6deg) translateY(-3px); }
+}
+
+@keyframes dashMascotFloat {
+    0%, 100% { transform: translateY(0) rotate(-2deg); }
+    50% { transform: translateY(-7px) rotate(2deg); }
+}
+
+@keyframes dashHaloSpin {
+    to { transform: rotate(360deg); }
+}
+
+@keyframes dashTwinkle {
+    0%, 100% { opacity: 0.3; transform: scale(0.85) rotate(0); }
+    50% { opacity: 1; transform: scale(1.15) rotate(18deg); }
+}
+
+@keyframes dashIconFloat {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-3px); }
+}
+
+@keyframes dashBarGrow {
+    from { opacity: 0.3; transform: scaleY(0); }
+    to { opacity: 1; transform: scaleY(1); }
+}
+
+@keyframes dashRingDraw {
+    from { stroke-dasharray: 0 252; }
+}
+
+@keyframes dashSegmentGrow {
+    from { opacity: 0.35; transform: scaleX(0); }
+    to { opacity: 1; transform: scaleX(1); }
+}
+
+@keyframes dashWiggle {
+    0%, 100% { transform: rotate(0); }
+    30% { transform: rotate(-7deg); }
+    65% { transform: rotate(5deg); }
+}
+
+@keyframes dashLineDraw {
+    to { stroke-dashoffset: 0; }
+}
+
+@keyframes dashAreaIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@keyframes dashBarRise {
+    from { opacity: 0.25; transform: scaleY(0); }
+    to { opacity: 1; transform: scaleY(1); }
+}
+
+@keyframes dashDotPop {
+    from { opacity: 0; transform: scale(0.2); }
+    to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes dashDonutIn {
+    from { opacity: 0; transform: rotate(-25deg) scale(0.92); }
+    to { opacity: 1; transform: rotate(0) scale(1); }
+}
+
+@keyframes dashKpiBlob {
+    0%, 100% { transform: scale(1) translate(0, 0); }
+    50% { transform: scale(1.12) translate(-4px, -6px); }
+}
+
+body.dashboard-page.dark-mode .dash-signal {
+    border-color: rgba(255, 255, 255, 0.08);
+    background: linear-gradient(145deg, rgba(57, 42, 34, 0.96), rgba(41, 31, 26, 0.96));
+}
+
+body.dashboard-page.dark-mode .dash-signal-icon {
+    border-color: rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.07);
+}
+
+body.dashboard-page.dark-mode .dash-signal-main strong,
+body.dashboard-page.dark-mode .dash-pulse-copy strong,
+body.dashboard-page.dark-mode .dash-signal-ring-value {
+    color: #fff4e8;
+}
+
+body.dashboard-page.dark-mode .dash-ring-track {
+    stroke: rgba(255, 255, 255, 0.12);
+}
+
+body.dashboard-page.dark-mode .dash-pantry-bar {
+    background: rgba(255, 255, 255, 0.07);
+}
+
+body.dashboard-page.dark-mode .dash-panel::before {
+    opacity: 0.5;
+}
+
 body.dashboard-page.dark-mode .dash-hero,
 body.dashboard-page.dark-mode .dash-panel,
 body.dashboard-page.dark-mode .dash-kpi,
@@ -1294,33 +1946,1393 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
     body.dashboard-page #salesChart { height: 260px; }
 }
 
+@media (max-width: 1180px) {
+    body.dashboard-page .dash-signals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    body.dashboard-page .dash-signal--pantry { grid-column: span 2; }
+}
+
+@media (max-width: 820px) {
+    body.dashboard-page .dash-hero-actions { width: 100%; justify-content: space-between; }
+    body.dashboard-page .dash-hero-actions .dash-quick-btn { flex: 1; width: auto; }
+}
+
+@media (max-width: 720px) {
+    body.dashboard-page .dash-signals { grid-template-columns: 1fr; }
+    body.dashboard-page .dash-signal--pantry { grid-column: auto; }
+}
+
+@media (max-width: 560px) {
+    body.dashboard-page .dash-hero-actions { flex-direction: column; align-items: stretch; gap: 10px; }
+    body.dashboard-page .dash-hero-mascot { align-self: center; flex-basis: 96px; width: 96px; height: 96px; }
+    body.dashboard-page .dash-hero-mascot img { width: 76px; height: 76px; }
+    body.dashboard-page .dash-hero-actions .dash-quick-btn { width: 100%; }
+    body.dashboard-page .dash-signal { min-height: 182px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
+    body.dashboard-page .dash-hero::before,
+    body.dashboard-page .dash-hero::after,
+    body.dashboard-page .dash-hero h1 span,
+    body.dashboard-page .dash-eyebrow svg,
+    body.dashboard-page .dash-hero-mascot img,
+    body.dashboard-page .dash-hero-mascot::before,
+    body.dashboard-page .dash-hero-mascot::after,
+    body.dashboard-page .dash-mascot-halo,
+    body.dashboard-page .dash-mascot-spark,
+    body.dashboard-page .dash-signal,
+    body.dashboard-page .dash-signal::after,
+    body.dashboard-page .dash-signal-icon,
+    body.dashboard-page .dash-signal-bar,
+    body.dashboard-page .dash-ring-progress,
+    body.dashboard-page .dash-pantry-bar span,
+    body.dashboard-page .dash-kpi,
+    body.dashboard-page .dash-kpi::after,
+    body.dashboard-page .dash-panel,
+    body.dashboard-page .dash-chart-line,
+    body.dashboard-page .dash-chart-area,
+    body.dashboard-page .dash-chart-bar,
+    body.dashboard-page .dash-chart-dot,
+    body.dashboard-page #paymentDonut,
+    body.dashboard-page .dash-status-card {
+        animation: none !important;
+    }
+
+    body.dashboard-page .dash-chart-line { stroke-dasharray: none; stroke-dashoffset: 0; }
     body.dashboard-page .dash-wrap { animation: none; }
     body.dashboard-page .dash-kpi,
     body.dashboard-page .dash-product-row,
     body.dashboard-page .dash-status-card,
-    body.dashboard-page .dash-quick-btn { transition: none; }
+    body.dashboard-page .dash-quick-btn,
+    body.dashboard-page .dash-signal { transition: none; }
+    body.dashboard-page .dash-signal:hover,
     body.dashboard-page .dash-kpi:hover,
     body.dashboard-page .dash-product-row:hover,
     body.dashboard-page .dash-status-card:hover,
     body.dashboard-page .dash-quick-btn:hover { transform: none; }
+    body.dashboard-page .dash-status-card:hover .dash-status-icon { transform: none; }
 }
+
+
+/* ============================================================
+   Café scrapbook refresh — pastel paper, washi tape, stickers
+   ============================================================ */
+
+body.dashboard-page .dashboard-content {
+    background:
+        radial-gradient(circle at 0% 0%, rgba(255, 255, 255, 0.96), transparent 30%),
+        radial-gradient(circle at 100% 2%, rgba(247, 196, 210, 0.2), transparent 30%),
+        radial-gradient(circle at 78% 92%, rgba(186, 215, 198, 0.18), transparent 34%),
+        radial-gradient(rgba(172, 139, 110, 0.11) 1px, transparent 1.3px) 0 0 / 22px 22px,
+        linear-gradient(180deg, #fcf7f0, #f8f0e6);
+    background-attachment: fixed;
+}
+
+body.dashboard-page .dash-wrap {
+    gap: 26px;
+}
+
+body.dashboard-page .dash-hero {
+    border: 1px dashed rgba(173, 124, 90, 0.34);
+    border-radius: 34px 22px 30px 24px;
+    background:
+        radial-gradient(circle at 88% 16%, rgba(255, 255, 255, 0.9) 0 76px, transparent 77px),
+        radial-gradient(circle at 92% 14%, rgba(247, 196, 210, 0.5) 0 106px, transparent 107px),
+        repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.34) 0 8px, transparent 8px 16px),
+        linear-gradient(135deg, #fffaf2, #f8e5d6 56%, #f3e4f0);
+    box-shadow:
+        0 20px 44px -18px rgba(112, 74, 46, 0.4),
+        inset 0 0 0 7px rgba(255, 255, 255, 0.42);
+}
+
+body.dashboard-page .dash-hero::before {
+    top: -84px;
+    left: auto;
+    right: 12%;
+    width: 214px;
+    height: 214px;
+    border: 2px dashed rgba(255, 255, 255, 0.62);
+    background: none;
+}
+
+body.dashboard-page .dash-eyebrow {
+    border: 1px dashed rgba(185, 111, 69, 0.28);
+    background:
+        repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.36) 0 6px, transparent 6px 12px),
+        rgba(255, 255, 255, 0.68);
+    box-shadow: 0 4px 10px -6px rgba(88, 58, 36, 0.3);
+}
+
+body.dashboard-page .dash-hero h1 {
+    font-family: 'Baloo 2', 'Poppins', sans-serif;
+    font-weight: 800;
+    letter-spacing: -0.6px;
+}
+
+body.dashboard-page .dash-quick-btn {
+    border-radius: 18px 14px 18px 14px;
+    background: linear-gradient(135deg, #e7a57f, #d28478);
+    box-shadow: 0 14px 26px -12px rgba(185, 111, 69, 0.7), inset 0 1px rgba(255, 255, 255, 0.5);
+    rotate: -1.2deg;
+}
+
+body.dashboard-page .dash-quick-btn:hover {
+    rotate: 0.6deg;
+    transform: translateY(-3px) scale(1.015);
+}
+
+body.dashboard-page .dash-mascot-steam {
+    position: absolute;
+    z-index: 0;
+    top: -8px;
+    display: flex;
+    gap: 6px;
+    pointer-events: none;
+}
+
+body.dashboard-page .dash-mascot-steam i {
+    display: block;
+    width: 6px;
+    height: 26px;
+    border-radius: 999px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0));
+    filter: blur(0.6px);
+    opacity: 0;
+    animation: dashScrapSteam 3.4s ease-in-out infinite;
+}
+
+body.dashboard-page .dash-mascot-steam i:nth-child(2) { animation-delay: 0.7s; }
+body.dashboard-page .dash-mascot-steam i:nth-child(3) { animation-delay: 1.4s; }
+
+body.dashboard-page .dash-kpi {
+    border: 1px dashed rgba(173, 124, 90, 0.26);
+    border-radius: 22px 30px 20px 28px / 26px 21px 29px 22px;
+    background:
+        radial-gradient(circle at 92% 4%, rgba(255, 255, 255, 0.9), transparent 26%),
+        linear-gradient(150deg, #fffdf9 0%, #fffdf9 42%, var(--dash-kpi-soft, #f8e6d8) 155%);
+    box-shadow: 0 16px 32px -16px rgba(105, 70, 45, 0.32);
+}
+
+body.dashboard-page .dash-kpi:nth-child(odd) { rotate: -0.5deg; }
+body.dashboard-page .dash-kpi:nth-child(even) { rotate: 0.45deg; }
+body.dashboard-page .dash-kpi:hover { rotate: 0deg; }
+
+body.dashboard-page .dash-kpi-icon {
+    border-radius: 50% 42% 50% 44%;
+    rotate: -4deg;
+}
+
+body.dashboard-page .dash-kpi-value {
+    font-family: 'Baloo 2', 'Poppins', sans-serif;
+    font-weight: 700;
+}
+
+body.dashboard-page .dash-signal {
+    border: 1px dashed rgba(255, 255, 255, 0.95);
+    border-radius: 26px 18px 24px 20px / 20px 26px 19px 24px;
+    box-shadow: 0 18px 34px -20px rgba(105, 70, 45, 0.42);
+}
+
+body.dashboard-page .dash-signal:nth-child(odd) { rotate: -0.45deg; }
+body.dashboard-page .dash-signal:nth-child(even) { rotate: 0.4deg; }
+body.dashboard-page .dash-signal:hover { rotate: 0deg; }
+
+body.dashboard-page .dash-signal-main strong,
+body.dashboard-page .dash-signal-ring-value {
+    font-family: 'Baloo 2', 'Poppins', sans-serif;
+    font-weight: 700;
+}
+
+body.dashboard-page .dash-panel {
+    --tape: #efd0bb;
+    --tape-rot: -2.2deg;
+    border: 1px solid rgba(255, 255, 255, 0.95);
+    border-radius: 30px 18px 28px 20px / 22px 30px 20px 28px;
+    background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.72), transparent 130px),
+        var(--dash-paper);
+    box-shadow:
+        0 20px 44px -22px rgba(92, 59, 38, 0.38),
+        inset 0 1px rgba(255, 255, 255, 0.9);
+    transition: rotate 0.3s ease, box-shadow 0.3s ease;
+}
+
+body.dashboard-page .dash-panel:hover {
+    box-shadow:
+        0 26px 52px -22px rgba(92, 59, 38, 0.44),
+        inset 0 1px rgba(255, 255, 255, 0.9);
+}
+
+body.dashboard-page .dash-panel--sales { --tape: #f3c9ad; --tape-rot: -2.4deg; }
+body.dashboard-page .dash-panel--products { --tape: #e8bfd2; --tape-rot: 2.6deg; }
+body.dashboard-page .dash-panel--orders { --tape: #cfe2c9; --tape-rot: -1.6deg; }
+body.dashboard-page .dash-panel--transactions { --tape: #c5d8ec; --tape-rot: 2deg; }
+body.dashboard-page .dash-panel--inventory { --tape: #f1dfa9; --tape-rot: -2.8deg; }
+body.dashboard-page .dash-panel--payments { --tape: #d8ccef; --tape-rot: 2.4deg; }
+body.dashboard-page .dash-panel--peak { --tape: #cbe6da; --tape-rot: -1.8deg; }
+
+body.dashboard-page .dash-panel::before {
+    top: -9px;
+    right: auto;
+    left: 28px;
+    width: 86px;
+    height: 20px;
+    border-radius: 3px;
+    background:
+        repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.34) 0 6px, transparent 6px 12px),
+        var(--tape);
+    box-shadow: 0 4px 9px -4px rgba(120, 85, 60, 0.42);
+    opacity: 0.86;
+    transform: rotate(var(--tape-rot));
+    transition: transform 0.3s ease, opacity 0.3s ease;
+}
+
+body.dashboard-page .dash-panel:hover::before {
+    opacity: 1;
+    transform: rotate(calc(var(--tape-rot) * -0.55)) scale(1.03);
+}
+
+body.dashboard-page .dash-panel::after {
+    position: absolute;
+    right: -14px;
+    bottom: -16px;
+    width: 58px;
+    height: 58px;
+    border-radius: 50%;
+    background: var(--tape);
+    content: '';
+    opacity: 0.16;
+    pointer-events: none;
+}
+
+body.dashboard-page .dash-panel--orders { animation-delay: 0.06s; }
+body.dashboard-page .dash-panel--transactions { animation-delay: 0.12s; }
+body.dashboard-page .dash-panel--inventory { animation-delay: 0.16s; }
+body.dashboard-page .dash-panel--payments { animation-delay: 0.2s; }
+body.dashboard-page .dash-panel--peak { animation-delay: 0.24s; }
+
+body.dashboard-page .dash-panel-head {
+    border-bottom: 1px dashed rgba(173, 124, 90, 0.22);
+}
+
+body.dashboard-page .dash-panel h2 {
+    font-family: 'Baloo 2', 'Poppins', sans-serif;
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+}
+
+body.dashboard-page .dash-panel-icon {
+    border-radius: 14px 18px 13px 17px;
+    rotate: -4deg;
+    box-shadow: 0 6px 12px -8px currentColor;
+}
+
+body.dashboard-page .dash-chart-filters {
+    border-style: dashed;
+    background: #f7eee4;
+}
+
+body.dashboard-page .dash-filter-btn.active {
+    background: linear-gradient(135deg, #fffdf9, #fbe9dc);
+    box-shadow: 0 5px 12px -6px rgba(185, 111, 69, 0.45);
+}
+
+body.dashboard-page .dash-chart-metric strong {
+    font-family: 'Baloo 2', 'Poppins', sans-serif;
+    font-size: 24px;
+    font-weight: 700;
+}
+
+body.dashboard-page .dash-chart-wrap {
+    border: 1px dashed rgba(173, 124, 90, 0.24);
+    border-radius: 24px 16px 22px 18px;
+    background:
+        radial-gradient(circle at 50% 0%, rgba(248, 230, 216, 0.5), transparent 54%),
+        #fffdf8;
+}
+
+body.dashboard-page .dash-chart-bar { fill: rgba(125, 161, 132, 0.26); }
+body.dashboard-page .dash-chart-line { stroke: #d08558; }
+body.dashboard-page .dash-chart-dot { fill: #fffdf9; stroke: #d08558; }
+
+body.dashboard-page .dash-product-list { gap: 12px; }
+
+body.dashboard-page .dash-product-row {
+    border: 1px dashed rgba(173, 124, 90, 0.24);
+    border-radius: 18px 22px 16px 20px;
+    background: linear-gradient(135deg, #fffdf9, #fdf7ef);
+}
+
+body.dashboard-page .dash-product-row:nth-child(1) {
+    background:
+        radial-gradient(circle at 96% 10%, rgba(255, 255, 255, 0.8), transparent 38%),
+        linear-gradient(135deg, #fff9ef, #fbe7d8);
+}
+
+body.dashboard-page .dash-rank {
+    border-radius: 50% 44% 50% 42%;
+    rotate: -4deg;
+}
+
+body.dashboard-page .dash-product-thumb {
+    border-radius: 50% 44% 50% 46%;
+    rotate: -3deg;
+}
+
+body.dashboard-page .dash-product-meter {
+    display: block;
+    height: 7px;
+    margin-top: 7px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: rgba(173, 124, 90, 0.13);
+}
+
+body.dashboard-page .dash-product-meter > span {
+    display: block;
+    width: var(--meter, 20%);
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #f0b6c6, #d98fa4 55%, #c97b50);
+    box-shadow: inset 0 1px rgba(255, 255, 255, 0.55);
+    transform-origin: left;
+    animation: dashScrapMeter 0.9s cubic-bezier(0.2, 0.9, 0.25, 1) 0.2s both;
+}
+
+body.dashboard-page .dash-product-row:nth-child(2) .dash-product-meter > span { animation-delay: 0.28s; }
+body.dashboard-page .dash-product-row:nth-child(3) .dash-product-meter > span { animation-delay: 0.36s; }
+body.dashboard-page .dash-product-row:nth-child(4) .dash-product-meter > span { animation-delay: 0.44s; }
+body.dashboard-page .dash-product-row:nth-child(5) .dash-product-meter > span { animation-delay: 0.52s; }
+
+body.dashboard-page .dash-inv-tile,
+body.dashboard-page .dash-peak-metric {
+    border-style: dashed;
+    border-radius: 16px 20px 14px 18px;
+}
+
+body.dashboard-page .dash-inv-row {
+    border-style: dashed;
+    border-radius: 16px 20px 14px 18px;
+}
+
+body.dashboard-page .dash-inv-meter {
+    height: 8px;
+    margin-top: 8px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: rgba(173, 124, 90, 0.12);
+}
+
+body.dashboard-page .dash-inv-meter > span {
+    display: block;
+    width: var(--stock, 0%);
+    height: 100%;
+    border-radius: inherit;
+    transform-origin: left;
+    animation: dashScrapMeter 0.95s cubic-bezier(0.2, 0.9, 0.25, 1) 0.3s both;
+}
+
+body.dashboard-page .dash-inv-row.ok .dash-inv-meter > span { min-width: 10px; background: linear-gradient(90deg, #bfe0cc, #7da184); }
+body.dashboard-page .dash-inv-row.low .dash-inv-meter > span { min-width: 10px; background: linear-gradient(90deg, #f6e0b2, #e0b16a); }
+body.dashboard-page .dash-inv-row.out .dash-inv-meter { background: repeating-linear-gradient(135deg, rgba(212, 124, 116, 0.22) 0 6px, rgba(212, 124, 116, 0.06) 6px 12px); }
+body.dashboard-page .dash-inv-row.out .dash-inv-meter > span { background: linear-gradient(90deg, #f6c4c0, #d47c74); }
+
+body.dashboard-page .dash-status-card {
+    border: 1px dashed rgba(173, 124, 90, 0.22);
+    border-radius: 20px 26px 18px 24px / 24px 19px 26px 20px;
+    background:
+        radial-gradient(circle at 90% 8%, rgba(255, 255, 255, 0.85), transparent 38%),
+        linear-gradient(150deg, #fffdf9, var(--dash-status-soft, var(--dash-caramel-soft)) 165%);
+    box-shadow: 0 14px 28px -18px rgba(92, 59, 38, 0.42);
+}
+
+body.dashboard-page .dash-status-card:nth-child(odd) { rotate: -0.6deg; }
+body.dashboard-page .dash-status-card:nth-child(even) { rotate: 0.55deg; }
+body.dashboard-page .dash-status-card:hover { rotate: 0deg; }
+
+body.dashboard-page .dash-status-icon {
+    border-radius: 14px 18px 13px 17px;
+    rotate: -5deg;
+}
+
+body.dashboard-page .dash-status-count {
+    font-family: 'Baloo 2', 'Poppins', sans-serif;
+    font-weight: 700;
+}
+
+body.dashboard-page .dash-table {
+    border-spacing: 0 9px;
+}
+
+body.dashboard-page .dash-table th {
+    color: #9a8070;
+    letter-spacing: 1.1px;
+}
+
+body.dashboard-page .dash-table td {
+    border-top: 1px dashed rgba(173, 124, 90, 0.22);
+    border-bottom: 1px dashed rgba(173, 124, 90, 0.22);
+    background: #fffdf8;
+}
+
+body.dashboard-page .dash-table tbody tr:nth-child(even) td { background: #fffaf4; }
+body.dashboard-page .dash-table tbody tr:hover td { background: #fff4e9; }
+
+body.dashboard-page .dash-payment-row {
+    padding: 7px 9px;
+    border: 1px dashed rgba(173, 124, 90, 0.18);
+    border-radius: 14px 18px 13px 16px;
+    background: #fffdf8;
+}
+
+body.dashboard-page .dash-donut-wrap::before,
+body.dashboard-page .dash-donut-wrap::after {
+    position: absolute;
+    z-index: 2;
+    color: #cf9d58;
+    font-size: 14px;
+    line-height: 1;
+    content: '✦';
+    animation: dashTwinkle 3.4s ease-in-out infinite;
+}
+
+body.dashboard-page .dash-donut-wrap::before { top: 2px; left: 4px; }
+body.dashboard-page .dash-donut-wrap::after { right: 2px; bottom: 6px; font-size: 10px; animation-delay: 1.2s; }
+
+body.dashboard-page .dash-donut-center strong {
+    font-family: 'Baloo 2', 'Poppins', sans-serif;
+    font-weight: 700;
+}
+
+body.dashboard-page .dash-peak-hour {
+    border: 1px dashed rgba(173, 124, 90, 0.24);
+    border-radius: 20px 26px 18px 24px;
+    background:
+        radial-gradient(circle at 92% 12%, rgba(255, 255, 255, 0.82), transparent 38%),
+        linear-gradient(135deg, #fff7ef, #f8e6d8);
+}
+
+body.dashboard-page .dash-peak-hour strong {
+    font-family: 'Baloo 2', 'Poppins', sans-serif;
+    font-weight: 700;
+}
+
+body.dashboard-page.dark-mode .dash-kpi {
+    border-color: rgba(255, 255, 255, 0.12);
+    background:
+        radial-gradient(circle at 92% 4%, rgba(255, 255, 255, 0.06), transparent 26%),
+        linear-gradient(150deg, rgba(48, 35, 28, 0.98), rgba(42, 31, 25, 0.98));
+}
+
+body.dashboard-page.dark-mode .dash-panel {
+    border-color: rgba(255, 255, 255, 0.1);
+    background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent 130px),
+        rgba(42, 31, 25, 0.96);
+}
+
+body.dashboard-page.dark-mode .dash-chart-wrap {
+    border-color: rgba(255, 255, 255, 0.12);
+    background:
+        radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.04), transparent 54%),
+        rgba(52, 38, 29, 0.9);
+}
+
+body.dashboard-page.dark-mode .dash-product-row,
+body.dashboard-page.dark-mode .dash-product-row:nth-child(1) {
+    border-color: rgba(255, 255, 255, 0.1);
+    background: linear-gradient(135deg, rgba(54, 39, 30, 0.96), rgba(48, 35, 28, 0.96));
+}
+
+body.dashboard-page.dark-mode .dash-product-meter,
+body.dashboard-page.dark-mode .dash-inv-meter {
+    background: rgba(255, 255, 255, 0.1);
+}
+
+body.dashboard-page.dark-mode .dash-status-card {
+    border-color: rgba(255, 255, 255, 0.1);
+    background:
+        radial-gradient(circle at 90% 8%, rgba(255, 255, 255, 0.05), transparent 38%),
+        linear-gradient(150deg, rgba(48, 35, 28, 0.98), rgba(42, 31, 25, 0.98));
+}
+
+body.dashboard-page.dark-mode .dash-table td,
+body.dashboard-page.dark-mode .dash-table tbody tr:nth-child(even) td {
+    border-color: rgba(255, 255, 255, 0.1);
+    background: rgba(52, 38, 29, 0.9);
+}
+
+body.dashboard-page.dark-mode .dash-table tbody tr:hover td { background: rgba(66, 48, 37, 0.96); }
+
+body.dashboard-page.dark-mode .dash-payment-row { background: rgba(52, 38, 29, 0.9); border-color: rgba(255, 255, 255, 0.1); }
+body.dashboard-page.dark-mode .dash-peak-hour { background: linear-gradient(135deg, rgba(66, 48, 37, 0.96), rgba(54, 39, 30, 0.96)); border-color: rgba(255, 255, 255, 0.1); }
+body.dashboard-page.dark-mode .dash-panel::after { opacity: 0.08; }
+
+body.dashboard-page.dark-mode .dash-chart-metric strong,
+body.dashboard-page.dark-mode .dash-table td,
+body.dashboard-page.dark-mode .dash-table td strong,
+body.dashboard-page.dark-mode .dash-product-units strong,
+body.dashboard-page.dark-mode .dash-inv-tile strong,
+body.dashboard-page.dark-mode .dash-inv-name,
+body.dashboard-page.dark-mode .dash-payment-name,
+body.dashboard-page.dark-mode .dash-payment-value,
+body.dashboard-page.dark-mode .dash-peak-metric strong,
+body.dashboard-page.dark-mode .dash-donut-center strong {
+    color: #f6e8d9;
+}
+
+body.dashboard-page.dark-mode .dash-table td strong,
+body.dashboard-page.dark-mode .dash-payment-value { color: #f2c7a4; }
+
+body.dashboard-page.dark-mode .dash-inv-tile.in strong { color: #b7dcae; }
+body.dashboard-page.dark-mode .dash-inv-tile.low strong { color: #f0c177; }
+body.dashboard-page.dark-mode .dash-inv-tile.out strong { color: #f0a8a3; }
+
+body.dashboard-page.dark-mode .dash-chart-metric span,
+body.dashboard-page.dark-mode .dash-chart-legend,
+body.dashboard-page.dark-mode .dash-table th,
+body.dashboard-page.dark-mode .dash-inv-tile span,
+body.dashboard-page.dark-mode .dash-inv-meta,
+body.dashboard-page.dark-mode .dash-payment-meta,
+body.dashboard-page.dark-mode .dash-payment-percent,
+body.dashboard-page.dark-mode .dash-donut-center span,
+body.dashboard-page.dark-mode .dash-peak-hour span,
+body.dashboard-page.dark-mode .dash-peak-metric span,
+body.dashboard-page.dark-mode .dash-product-cat,
+body.dashboard-page.dark-mode .dash-product-units {
+    color: #c9b6a5;
+}
+
+@keyframes dashScrapMeter {
+    from { opacity: 0.35; transform: scaleX(0); }
+    to { opacity: 1; transform: scaleX(1); }
+}
+
+@keyframes dashScrapSteam {
+    0% { opacity: 0; transform: translateY(8px) scale(0.75); }
+    30% { opacity: 0.7; }
+    100% { opacity: 0; transform: translateY(-24px) scale(1.25); }
+}
+
+@media (max-width: 560px) {
+    body.dashboard-page .dash-panel { border-radius: 24px 18px 22px 16px; }
+    body.dashboard-page .dash-panel::before { left: 16px; width: 64px; height: 16px; }
+    body.dashboard-page .dash-kpi:nth-child(odd),
+    body.dashboard-page .dash-kpi:nth-child(even),
+    body.dashboard-page .dash-status-card:nth-child(odd),
+    body.dashboard-page .dash-status-card:nth-child(even),
+    body.dashboard-page .dash-signal:nth-child(odd),
+    body.dashboard-page .dash-signal:nth-child(even) { rotate: 0deg; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    body.dashboard-page .dash-mascot-steam i,
+    body.dashboard-page .dash-product-meter > span,
+    body.dashboard-page .dash-inv-meter > span,
+    body.dashboard-page .dash-donut-wrap::before,
+    body.dashboard-page .dash-donut-wrap::after {
+        animation: none !important;
+    }
+
+    body.dashboard-page .dash-kpi,
+    body.dashboard-page .dash-status-card,
+    body.dashboard-page .dash-signal { rotate: 0deg !important; }
+    body.dashboard-page .dash-quick-btn { rotate: 0deg !important; }
+}
+
+body.dashboard-page .dash-inv-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+body.dashboard-page .dash-inv-state { flex-shrink: 0; }
+body.dashboard-page .dash-status-copy { min-width: 0; }
+body.dashboard-page .dash-status-label { line-height: 1.25; }
+
+@media (min-width: 561px) and (max-width: 820px) {
+    body.dashboard-page .dash-hero-actions { gap: 16px; }
+    body.dashboard-page .dash-hero-actions .dash-quick-btn {
+        flex: 0 1 300px;
+        width: auto;
+        margin-left: auto;
+    }
+}
+
+@media (max-width: 640px) {
+    body.dashboard-page .dash-table-wrap { overflow: visible; }
+
+    body.dashboard-page .dash-table,
+    body.dashboard-page .dash-table tbody,
+    body.dashboard-page .dash-table tr {
+        display: block;
+        width: 100%;
+    }
+
+    body.dashboard-page .dash-table { border-spacing: 0; }
+    body.dashboard-page .dash-table thead { display: none; }
+
+    body.dashboard-page .dash-table tbody {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    body.dashboard-page .dash-table tbody tr {
+        padding: 8px 13px;
+        border: 1px dashed rgba(173, 124, 90, 0.24);
+        border-radius: 16px 20px 14px 18px;
+        background: #fffdf8;
+        box-shadow: 0 12px 24px -20px rgba(92, 59, 38, 0.5);
+    }
+
+    body.dashboard-page .dash-table td,
+    body.dashboard-page .dash-table tbody tr:nth-child(even) td {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+        padding: 7px 0;
+        border: 0;
+        border-bottom: 1px dashed rgba(173, 124, 90, 0.18);
+        border-radius: 0;
+        background: transparent;
+        font-size: 11.5px;
+        text-align: right;
+        white-space: normal;
+    }
+
+    body.dashboard-page .dash-table td:first-child,
+    body.dashboard-page .dash-table td:last-child {
+        border-right: 0;
+        border-left: 0;
+        border-radius: 0;
+    }
+
+    body.dashboard-page .dash-table td:first-child { padding-top: 0; }
+    body.dashboard-page .dash-table td:last-child { padding-bottom: 0; border-bottom: 0; }
+
+    body.dashboard-page .dash-table td::before {
+        flex: 0 0 auto;
+        color: #9a8070;
+        font-size: 9.5px;
+        font-weight: 700;
+        letter-spacing: 1px;
+        text-align: left;
+        text-transform: uppercase;
+        content: attr(data-label);
+    }
+
+    body.dashboard-page .dash-table td > * { text-align: right; }
+    body.dashboard-page .dash-table tbody tr:hover { background: #fff4e9; }
+    body.dashboard-page .dash-table tbody tr:hover td { background: transparent; }
+
+    body.dashboard-page.dark-mode .dash-table tbody tr {
+        border-color: rgba(255, 255, 255, 0.12);
+        background: rgba(52, 38, 29, 0.9);
+        box-shadow: none;
+    }
+
+    body.dashboard-page.dark-mode .dash-table td,
+    body.dashboard-page.dark-mode .dash-table tbody tr:nth-child(even) td {
+        border-color: rgba(255, 255, 255, 0.1);
+        background: transparent;
+    }
+
+    body.dashboard-page.dark-mode .dash-table td::before { color: #c9b6a5; }
+    body.dashboard-page.dark-mode .dash-table tbody tr:hover { background: rgba(66, 48, 37, 0.96); }
+    body.dashboard-page.dark-mode .dash-table tbody tr:hover td { background: transparent; }
+}
+
+@media (max-width: 380px) {
+    body.dashboard-page .dash-status-grid { gap: 10px; }
+    body.dashboard-page .dash-status-card { gap: 9px; padding: 11px 10px; }
+    body.dashboard-page .dash-status-icon { flex-basis: 34px; width: 34px; height: 34px; border-radius: 12px; }
+    body.dashboard-page .dash-status-icon svg { width: 17px; height: 17px; }
+    body.dashboard-page .dash-status-count { font-size: 20px; }
+    body.dashboard-page .dash-status-label { font-size: 9.5px; }
+}
+
+body.dashboard-page.dark-mode .dash-hero-subtitle {
+    color: #d8c4b1;
+}
+
+body.dashboard-page.dark-mode .dash-eyebrow {
+    border-color: rgba(255, 255, 255, 0.45);
+    background:
+        repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.36) 0 6px, transparent 6px 12px),
+        rgba(255, 250, 244, 0.9);
+    color: #8d4e2a;
+}
+
+body.dashboard-page.dark-mode .dash-panel-subtitle,
+body.dashboard-page.dark-mode .dash-kpi-label,
+body.dashboard-page.dark-mode .dash-kpi-note,
+body.dashboard-page.dark-mode .dash-signal-head,
+body.dashboard-page.dark-mode .dash-signal-main span,
+body.dashboard-page.dark-mode .dash-signal-copy,
+body.dashboard-page.dark-mode .dash-pulse-copy span,
+body.dashboard-page.dark-mode .dash-signal-bar-col small,
+body.dashboard-page.dark-mode .dash-pantry-legend,
+body.dashboard-page.dark-mode .dash-status-label,
+body.dashboard-page.dark-mode .dash-notif-time,
+body.dashboard-page.dark-mode .dash-notif-body {
+    color: #cbb7a4;
+}
+
+body.dashboard-page.dark-mode .dash-kpi-trend.up { color: #b7dcae; }
+body.dashboard-page.dark-mode .dash-kpi-trend.down { color: #f0a8a3; }
+body.dashboard-page.dark-mode .dash-product-revenue { color: #f2c7a4; }
+
+body.dashboard-page.dark-mode .dash-inv-row.ok .dash-inv-state { color: #b7dcae; }
+body.dashboard-page.dark-mode .dash-inv-row.low .dash-inv-state { color: #f0c177; }
+body.dashboard-page.dark-mode .dash-inv-row.out .dash-inv-state { color: #f0a8a3; }
+
+body.dashboard-page.dark-mode .dash-chart-filters {
+    border-color: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.055);
+}
+
+body.dashboard-page.dark-mode .dash-filter-btn { color: #cbb7a4; }
+
+body.dashboard-page.dark-mode .dash-filter-btn:hover {
+    background: rgba(255, 255, 255, 0.09);
+    color: #fff4e8;
+}
+
+body.dashboard-page.dark-mode .dash-filter-btn.active {
+    background: rgba(255, 255, 255, 0.13);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+    color: #f6e8d9;
+}
+
+body.dashboard-page.dark-mode .dash-empty {
+    border-color: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.045);
+    color: #cbb7a4;
+}
+
+body.dashboard-page {
+    min-width: 0;
+}
+
+body.dashboard-page .dashboard-content,
+body.dashboard-page .dash-wrap,
+body.dashboard-page .dash-panel,
+body.dashboard-page .dash-main-grid,
+body.dashboard-page .dash-bottom-grid {
+    min-width: 0;
+}
+
+body.dashboard-page.dark-mode {
+    --dash-cream: #171310;
+    --dash-paper: #211a15;
+    --dash-ink: #f3e7d8;
+    --dash-muted: #c9b6a5;
+    --dash-brown: #e6d3bf;
+    --dash-caramel: #e39b6d;
+    --dash-caramel-soft: rgba(201, 123, 80, 0.2);
+    --dash-sage-soft: rgba(125, 161, 132, 0.2);
+    --dash-warn-soft: rgba(217, 144, 69, 0.2);
+    --dash-danger-soft: rgba(207, 111, 104, 0.2);
+    --dash-lilac-soft: rgba(154, 133, 189, 0.2);
+    --dash-sky-soft: rgba(127, 159, 196, 0.2);
+    --dash-pink-soft: rgba(217, 143, 164, 0.2);
+    --dash-mint-soft: rgba(143, 189, 174, 0.2);
+    --dash-line: rgba(231, 205, 177, 0.14);
+    --dash-shadow: 0 14px 36px rgba(0, 0, 0, 0.24);
+}
+
+body.dashboard-page.dark-mode .dashboard-content {
+    background:
+        radial-gradient(circle at 4% 0%, rgba(255, 255, 255, 0.025), transparent 30%),
+        radial-gradient(circle at 98% 8%, rgba(201, 123, 80, 0.07), transparent 28%),
+        radial-gradient(rgba(231, 205, 177, 0.035) 1px, transparent 1.3px) 0 0 / 22px 22px,
+        linear-gradient(180deg, #171310, #1d1713);
+    background-attachment: fixed;
+}
+
+body.dashboard-page.dark-mode .dash-hero {
+    border-color: rgba(231, 205, 177, 0.14);
+    background:
+        radial-gradient(circle at 90% 14%, rgba(201, 123, 80, 0.12) 0 90px, transparent 91px),
+        linear-gradient(135deg, #34251d, #281d17 58%, #30241f);
+    box-shadow: var(--dash-shadow), inset 0 1px rgba(255, 255, 255, 0.04);
+}
+
+body.dashboard-page.dark-mode .dash-eyebrow,
+body.dashboard-page.dark-mode .dash-meta-pill,
+body.dashboard-page.dark-mode .dash-kpi-tone {
+    border-color: rgba(231, 205, 177, 0.17);
+    background: rgba(255, 255, 255, 0.07);
+    color: #f0bf98;
+}
+
+body.dashboard-page.dark-mode .dash-hero-subtitle,
+body.dashboard-page.dark-mode .dash-panel-subtitle,
+body.dashboard-page.dark-mode .dash-kpi-label,
+body.dashboard-page.dark-mode .dash-kpi-note,
+body.dashboard-page.dark-mode .dash-signal-head,
+body.dashboard-page.dark-mode .dash-signal-copy,
+body.dashboard-page.dark-mode .dash-pulse-copy span,
+body.dashboard-page.dark-mode .dash-signal-bar-col small,
+body.dashboard-page.dark-mode .dash-pantry-legend,
+body.dashboard-page.dark-mode .dash-status-label,
+body.dashboard-page.dark-mode .dash-notif-time,
+body.dashboard-page.dark-mode .dash-notif-body,
+body.dashboard-page.dark-mode .dash-chart-metric span,
+body.dashboard-page.dark-mode .dash-chart-legend,
+body.dashboard-page.dark-mode .dash-table th,
+body.dashboard-page.dark-mode .dash-inv-tile span,
+body.dashboard-page.dark-mode .dash-inv-meta,
+body.dashboard-page.dark-mode .dash-payment-meta,
+body.dashboard-page.dark-mode .dash-payment-percent,
+body.dashboard-page.dark-mode .dash-donut-center span,
+body.dashboard-page.dark-mode .dash-peak-hour span,
+body.dashboard-page.dark-mode .dash-peak-metric span,
+body.dashboard-page.dark-mode .dash-product-cat,
+body.dashboard-page.dark-mode .dash-product-units {
+    color: #c9b6a5;
+}
+
+body.dashboard-page.dark-mode .dash-meta-pill,
+body.dashboard-page.dark-mode .dash-kpi,
+body.dashboard-page.dark-mode .dash-panel,
+body.dashboard-page.dark-mode .dash-status-card {
+    border-color: rgba(231, 205, 177, 0.13);
+}
+
+body.dashboard-page.dark-mode .dash-kpi {
+    background:
+        radial-gradient(circle at 92% 4%, rgba(255, 255, 255, 0.04), transparent 26%),
+        linear-gradient(150deg, #30231c, #251b16);
+    box-shadow: var(--dash-shadow);
+}
+
+body.dashboard-page.dark-mode .dash-kpi::after {
+    opacity: 0.12;
+}
+
+body.dashboard-page.dark-mode .dash-kpi-icon,
+body.dashboard-page.dark-mode .dash-panel-icon,
+body.dashboard-page.dark-mode .dash-status-icon {
+    border-color: rgba(231, 205, 177, 0.15);
+    background: rgba(255, 255, 255, 0.07);
+}
+
+body.dashboard-page.dark-mode .dash-panel-icon--peach,
+body.dashboard-page.dark-mode .dash-panel-icon--pink,
+body.dashboard-page.dark-mode .dash-panel-icon--sage,
+body.dashboard-page.dark-mode .dash-panel-icon--sky,
+body.dashboard-page.dark-mode .dash-panel-icon--butter,
+body.dashboard-page.dark-mode .dash-panel-icon--lilac,
+body.dashboard-page.dark-mode .dash-panel-icon--mint {
+    color: #efb184;
+}
+
+body.dashboard-page.dark-mode .dash-status-card.warn { --dash-status-color: #f0c177; }
+body.dashboard-page.dark-mode .dash-status-card.info { --dash-status-color: #a9c5e8; }
+body.dashboard-page.dark-mode .dash-status-card.success { --dash-status-color: #b7dcae; }
+body.dashboard-page.dark-mode .dash-status-card.danger { --dash-status-color: #f0a8a3; }
+
+body.dashboard-page.dark-mode .dash-signal,
+body.dashboard-page.dark-mode .dash-signal--rhythm,
+body.dashboard-page.dark-mode .dash-signal--pulse,
+body.dashboard-page.dark-mode .dash-signal--pantry {
+    border-color: rgba(231, 205, 177, 0.13);
+    background: linear-gradient(145deg, #392a22, #281e18);
+}
+
+body.dashboard-page.dark-mode .dash-signal-icon {
+    border-color: rgba(231, 205, 177, 0.14);
+    background: rgba(255, 255, 255, 0.07);
+}
+
+body.dashboard-page.dark-mode .dash-panel {
+    background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 130px),
+        #211a15;
+    box-shadow: var(--dash-shadow), inset 0 1px rgba(255, 255, 255, 0.025);
+}
+
+body.dashboard-page.dark-mode .dash-panel-head {
+    border-bottom-color: var(--dash-line);
+}
+
+body.dashboard-page.dark-mode .dash-chart-filters,
+body.dashboard-page.dark-mode .dash-chart-wrap,
+body.dashboard-page.dark-mode .dash-product-row,
+body.dashboard-page.dark-mode .dash-product-row:nth-child(1),
+body.dashboard-page.dark-mode .dash-inv-tile,
+body.dashboard-page.dark-mode .dash-inv-row,
+body.dashboard-page.dark-mode .dash-peak-metric,
+body.dashboard-page.dark-mode .dash-payment-row {
+    border-color: var(--dash-line);
+    background: #2a211b;
+}
+
+body.dashboard-page.dark-mode .dash-filter-btn {
+    color: #c9b6a5;
+}
+
+body.dashboard-page.dark-mode .dash-filter-btn:hover,
+body.dashboard-page.dark-mode .dash-filter-btn.active {
+    background: #403026;
+    color: #fff0e2;
+}
+
+body.dashboard-page.dark-mode .dash-chart-grid {
+    stroke: rgba(231, 205, 177, 0.14);
+}
+
+body.dashboard-page.dark-mode .dash-chart-axis-text {
+    fill: #c9b6a5;
+}
+
+body.dashboard-page.dark-mode .dash-chart-dot {
+    fill: #2a211b;
+}
+
+body.dashboard-page.dark-mode .dash-table td,
+body.dashboard-page.dark-mode .dash-table tbody tr:nth-child(even) td {
+    border-color: var(--dash-line);
+    background: #2a211b;
+    color: #e6d3bf;
+}
+
+body.dashboard-page.dark-mode .dash-table tbody tr:hover td {
+    background: #38291f;
+}
+
+body.dashboard-page.dark-mode .dash-table strong,
+body.dashboard-page.dark-mode .dash-chart-metric strong,
+body.dashboard-page.dark-mode .dash-product-name,
+body.dashboard-page.dark-mode .dash-product-units strong,
+body.dashboard-page.dark-mode .dash-inv-tile strong,
+body.dashboard-page.dark-mode .dash-inv-name,
+body.dashboard-page.dark-mode .dash-payment-name,
+body.dashboard-page.dark-mode .dash-payment-value,
+body.dashboard-page.dark-mode .dash-peak-hour strong,
+body.dashboard-page.dark-mode .dash-peak-metric strong,
+body.dashboard-page.dark-mode .dash-donut-center strong,
+body.dashboard-page.dark-mode .dash-status-count,
+body.dashboard-page.dark-mode .dash-panel h2,
+body.dashboard-page.dark-mode .dash-hero h1,
+body.dashboard-page.dark-mode .dash-notif-title,
+body.dashboard-page.dark-mode .dash-signal-main strong,
+body.dashboard-page.dark-mode .dash-pulse-copy strong,
+body.dashboard-page.dark-mode .dash-signal-ring-value {
+    color: #fff4e8;
+}
+
+body.dashboard-page.dark-mode .dash-product-revenue,
+body.dashboard-page.dark-mode .dash-table td strong,
+body.dashboard-page.dark-mode .dash-payment-value {
+    color: #f2c7a4;
+}
+
+body.dashboard-page.dark-mode .dash-badge.cash,
+body.dashboard-page.dark-mode .dash-badge.qrph,
+body.dashboard-page.dark-mode .dash-badge.gcash,
+body.dashboard-page.dark-mode .dash-badge.card,
+body.dashboard-page.dark-mode .dash-badge.maya,
+body.dashboard-page.dark-mode .dash-badge.paid {
+    border: 1px solid rgba(231, 205, 177, 0.12);
+    background: rgba(255, 255, 255, 0.08);
+    color: #f0bf98;
+}
+
+body.dashboard-page.dark-mode .dash-peak-hour {
+    border-color: var(--dash-line);
+    background: linear-gradient(135deg, #38291f, #2c211a);
+}
+
+body.dashboard-page.dark-mode .dash-notif-panel {
+    border-color: var(--dash-line);
+    background: #211a15;
+}
+
+body.dashboard-page.dark-mode .dash-notif-head {
+    border-bottom-color: var(--dash-line);
+    background: #30231c;
+    color: #fff4e8;
+}
+
+body.dashboard-page.dark-mode .dash-notif-item {
+    border-bottom-color: var(--dash-line);
+}
+
+body.dashboard-page.dark-mode .dash-notif-item:hover {
+    background: #30231c;
+}
+
+body.dashboard-page.dark-mode .dash-empty {
+    border-color: var(--dash-line);
+    background: rgba(255, 255, 255, 0.04);
+    color: #c9b6a5;
+}
+
+@media (max-width: 1120px) {
+    body.dashboard-page .dash-main-grid,
+    body.dashboard-page .dash-bottom-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    body.dashboard-page .dash-panel {
+        width: 100%;
+    }
+}
+
+@media (max-width: 820px) {
+    body.dashboard-page .app-content.dashboard-content {
+        padding: 22px 20px 30px;
+    }
+
+    body.dashboard-page .dash-panel-head {
+        align-items: stretch;
+    }
+
+    body.dashboard-page .dash-panel-title {
+        flex: 1 1 auto;
+    }
+
+    body.dashboard-page .dash-chart-filters {
+        max-width: 100%;
+        justify-content: center;
+        border-radius: 16px;
+    }
+
+    body.dashboard-page .dash-filter-btn {
+        flex: 1 1 auto;
+        padding-inline: 9px;
+    }
+}
+
+@media (max-width: 640px) {
+    body.dashboard-page .app-content.dashboard-content {
+        padding: 16px 14px 24px;
+    }
+
+    body.dashboard-page .dash-hero {
+        padding: 20px 18px;
+        border-radius: 26px 18px 24px 18px;
+    }
+
+    body.dashboard-page .dash-hero h1 {
+        font-size: clamp(23px, 7vw, 29px);
+        overflow-wrap: anywhere;
+    }
+
+    body.dashboard-page .dash-panel-head {
+        gap: 12px;
+        padding: 18px 16px 14px;
+    }
+
+    body.dashboard-page .dash-panel-title > div {
+        min-width: 0;
+    }
+
+    body.dashboard-page .dash-panel-subtitle {
+        overflow-wrap: anywhere;
+    }
+
+    body.dashboard-page .dash-link {
+        align-self: flex-start;
+        flex-shrink: 0;
+        max-width: 100%;
+        white-space: normal;
+    }
+
+    body.dashboard-page .dash-panel-body {
+        padding: 16px;
+    }
+
+    body.dashboard-page .dash-chart-filters {
+        display: grid;
+        width: 100%;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    body.dashboard-page .dash-filter-btn {
+        min-width: 0;
+        white-space: normal;
+    }
+
+    body.dashboard-page #salesChart {
+        height: 240px;
+    }
+
+    body.dashboard-page .dash-product-row {
+        grid-template-columns: 24px 38px minmax(0, 1fr);
+        gap: 8px;
+    }
+
+    body.dashboard-page .dash-product-revenue {
+        grid-column: 3;
+        justify-self: start;
+    }
+}
+
+@media (max-width: 380px) {
+    body.dashboard-page .app-content.dashboard-content {
+        padding-inline: 10px;
+    }
+
+    body.dashboard-page .dash-hero {
+        padding: 17px 14px;
+    }
+
+    body.dashboard-page .dash-hero-meta {
+        gap: 7px;
+    }
+
+    body.dashboard-page .dash-meta-pill {
+        max-width: 100%;
+        font-size: 10px;
+        overflow-wrap: anywhere;
+    }
+
+    body.dashboard-page .dash-kpi {
+        padding: 15px;
+    }
+
+    body.dashboard-page .dash-panel-head,
+    body.dashboard-page .dash-panel-body {
+        padding-right: 13px;
+        padding-left: 13px;
+    }
+
+    body.dashboard-page .dash-status-card {
+        gap: 8px;
+        padding: 10px 8px;
+    }
+
+    body.dashboard-page .dash-status-label {
+        overflow-wrap: anywhere;
+    }
+
+    body.dashboard-page .dash-payment-layout {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    body.dashboard-page .dash-payment-row {
+        grid-template-columns: 9px minmax(0, 1fr) auto;
+        gap: 7px;
+    }
+}
+
+body.dashboard-page {
+    --dash-green: #4b7e38;
+    --dash-green-deep: #315f2c;
+    --dash-green-soft: #e4eedb;
+}
+
+body.dashboard-page .dash-hero {
+    background:
+        radial-gradient(circle at 88% 12%, rgba(201, 123, 80, 0.18) 0 90px, transparent 91px),
+        radial-gradient(circle at 96% 92%, rgba(75, 126, 56, 0.28) 0 110px, transparent 111px),
+        linear-gradient(135deg, #fffaf3, #f7e8d8);
+}
+
+body.dashboard-page .dash-hero::after {
+    background: radial-gradient(circle, rgba(123, 163, 91, 0.3) 0%, rgba(255, 255, 255, 0) 68%);
+}
+
+body.dashboard-page .dash-eyebrow,
+body.dashboard-page .dash-eyebrow svg,
+body.dashboard-page .dash-meta-pill svg {
+    color: var(--dash-green);
+}
+
+body.dashboard-page .dash-quick-btn {
+    background: linear-gradient(135deg, #5d9147, var(--dash-green-deep));
+    box-shadow: 0 12px 24px rgba(49, 95, 44, 0.24), inset 0 1px rgba(255, 255, 255, 0.4);
+}
+
+body.dashboard-page .dash-quick-btn:hover {
+    background: linear-gradient(135deg, #6d9d59, #3c6d34);
+    box-shadow: 0 16px 30px rgba(49, 95, 44, 0.3), inset 0 1px rgba(255, 255, 255, 0.4);
+}
+
+body.dashboard-page .dash-kpi--orders,
+body.dashboard-page .dash-kpi--completed {
+    --dash-kpi-soft: var(--dash-green-soft);
+    --dash-kpi-color: var(--dash-green);
+}
+
+body.dashboard-page .dash-kpi--orders::after,
+body.dashboard-page .dash-kpi--completed::after {
+    opacity: 0.72;
+}
+
+body.dashboard-page .dash-filter-btn.active {
+    background: linear-gradient(135deg, #fffdf9, #eaf1e2);
+    color: var(--dash-green-deep);
+    box-shadow: 0 5px 12px -6px rgba(75, 126, 56, 0.42);
+}
+
+body.dashboard-page .dash-chart-bar {
+    fill: rgba(75, 126, 56, 0.3);
+}
+
+body.dashboard-page .dash-chart-line {
+    stroke: var(--dash-green);
+}
+
+body.dashboard-page .dash-chart-dot {
+    stroke: var(--dash-green);
+}
+
+body.dashboard-page .dash-inv-tile.in strong,
+body.dashboard-page .dash-inv-row.ok .dash-inv-state,
+body.dashboard-page .dash-status-card.success {
+    color: var(--dash-green);
+}
+
+body.dashboard-page .dash-inv-row.ok .dash-state-dot,
+body.dashboard-page .dash-status-card.success .dash-status-icon {
+    background-color: var(--dash-green);
+}
+
+body.dashboard-page .dash-status-card.success .dash-status-icon {
+    background: var(--dash-green-soft);
+}
+
+body.dashboard-page .dash-panel-icon--sage {
+    background: linear-gradient(135deg, #e4eedb, #d5e5c7);
+    color: var(--dash-green-deep);
+}
+
+body.dashboard-page.dark-mode .dash-hero {
+    background:
+        radial-gradient(circle at 96% 92%, rgba(105, 148, 77, 0.24) 0 110px, transparent 111px),
+        linear-gradient(135deg, rgba(74, 52, 39, 0.96), rgba(58, 41, 31, 0.94));
+}
+
+body.dashboard-page.dark-mode .dash-quick-btn {
+    background: linear-gradient(135deg, #5d8248, #3d6333);
+}
+
+body.dashboard-page.dark-mode .dash-filter-btn.active {
+    background: linear-gradient(135deg, #34432d, #293a25);
+    color: #c4dda9;
+}
+
+body.dashboard-page.dark-mode .dash-chart-bar {
+    fill: rgba(180, 207, 152, 0.3);
+}
+
+body.dashboard-page.dark-mode .dash-chart-line,
+body.dashboard-page.dark-mode .dash-chart-dot {
+    stroke: #b4cf98;
+}
+
+body.dashboard-page.dark-mode .dash-kpi--orders,
+body.dashboard-page.dark-mode .dash-kpi--completed {
+    --dash-kpi-soft: rgba(106, 139, 77, 0.2);
+    --dash-kpi-color: #b4cf98;
+}
+
+body.dashboard-page.dark-mode .dash-panel-icon--sage {
+    background: rgba(106, 139, 77, 0.22);
+    color: #b4cf98;
+}
+
 </style>
 
 <div class="dash-wrap">
     <section class="dash-hero">
         <div class="dash-hero-left">
-            <span class="dash-eyebrow"><?= $icon('cup') ?> Coffee Shop Overview</span>
+            <span class="dash-eyebrow"><?= $icon('cup') ?> <?= htmlspecialchars(APP_NAME, ENT_QUOTES, 'UTF-8') ?> Overview</span>
             <h1>Good <?= htmlspecialchars($greeting, ENT_QUOTES, 'UTF-8') ?>! <span>☕</span></h1>
-            <p class="dash-hero-subtitle">Here’s what’s happening in your coffee shop today.</p>
+            <p class="dash-hero-subtitle">Here’s what’s brewing across your café today.</p>
             <div class="dash-hero-meta">
                 <span class="dash-meta-pill"><?= $icon('calendar') ?> <?= htmlspecialchars($todayLabel, ENT_QUOTES, 'UTF-8') ?></span>
                 <span class="dash-meta-pill"><span class="dash-avatar"><?= htmlspecialchars($initial, ENT_QUOTES, 'UTF-8') ?></span> <?= htmlspecialchars($displayName, ENT_QUOTES, 'UTF-8') ?></span>
             </div>
         </div>
         <div class="dash-hero-actions">
+            <div class="dash-hero-mascot" aria-hidden="true">
+                <span class="dash-mascot-halo"></span>
+                <span class="dash-mascot-steam"><i></i><i></i><i></i></span>
+                <img src="<?= BASE_URL ?>/assets/images/brew-bean-logo.svg?v=<?= @filemtime(__DIR__ . '/../../assets/images/brew-bean-logo.svg') ?: '1' ?>" alt="">
+                <span class="dash-mascot-spark dash-mascot-spark--one">✦</span>
+                <span class="dash-mascot-spark dash-mascot-spark--two">✦</span>
+            </div>
             <a href="<?= BASE_URL ?>/modules/pos/pos.php" class="dash-quick-btn"><?= $icon('plus') ?> New Order</a>
         </div>
+    </section>
+
+    <section class="dash-signals" aria-label="Live café signals">
+        <article class="dash-signal dash-signal--rhythm">
+            <div class="dash-signal-head">
+                <span class="dash-signal-icon"><?= $icon('chart') ?></span>
+                <span>Last 7 days</span>
+            </div>
+            <div class="dash-signal-main">
+                <strong><?= number_format($weekOrders) ?></strong>
+                <span>orders</span>
+            </div>
+            <p class="dash-signal-copy"><?= $money($weekRevenue) ?> brewed this week</p>
+            <div class="dash-signal-bars" aria-hidden="true">
+                <?php foreach ($chartData['week'] as $index => $point): ?>
+                    <?php $barHeight = max(8, (int) round(((int) $point['orders'] / $weekMaxOrders) * 100)); ?>
+                    <span class="dash-signal-bar-col">
+                        <span class="dash-signal-bar" style="--bar-height: <?= $barHeight ?>%; --bar-delay: <?= $index * 0.06 ?>s"></span>
+                        <small><?= htmlspecialchars(substr((string) $point['label'], 0, 3), ENT_QUOTES, 'UTF-8') ?></small>
+                    </span>
+                <?php endforeach; ?>
+            </div>
+        </article>
+
+        <article class="dash-signal dash-signal--pulse">
+            <div class="dash-signal-head">
+                <span class="dash-signal-icon"><?= $icon('check') ?></span>
+                <span>Today</span>
+            </div>
+            <div class="dash-pulse-layout">
+                <div class="dash-signal-ring-wrap">
+                    <svg class="dash-signal-ring" viewBox="0 0 100 100" aria-hidden="true">
+                        <defs>
+                            <linearGradient id="pulseRingGradient" x1="12" y1="12" x2="88" y2="88" gradientUnits="userSpaceOnUse">
+                                <stop stop-color="#7da184"/>
+                                <stop offset="1" stop-color="#8f9fce"/>
+                            </linearGradient>
+                        </defs>
+                        <circle class="dash-ring-track" cx="50" cy="50" r="40" fill="none" stroke-width="9"/>
+                        <circle class="dash-ring-progress" cx="50" cy="50" r="40" fill="none" stroke="url(#pulseRingGradient)" stroke-width="9" stroke-linecap="round" stroke-dasharray="<?= number_format($orderPulseDash, 2, '.', '') ?> <?= number_format($ringCircumference, 2, '.', '') ?>"/>
+                    </svg>
+                    <span class="dash-signal-ring-value"><?= $orderPulsePercent ?>%</span>
+                </div>
+                <div class="dash-pulse-copy">
+                    <strong>Order pulse</strong>
+                    <span><?= $completedToday ?> of <?= $ordersToday ?> orders completed today</span>
+                </div>
+            </div>
+        </article>
+
+        <article class="dash-signal dash-signal--pantry">
+            <div class="dash-signal-head">
+                <span class="dash-signal-icon"><?= $icon('box') ?></span>
+                <span>Inventory glow</span>
+            </div>
+            <div class="dash-signal-main">
+                <strong><?= $pantryInPercent ?>%</strong>
+                <span>in stock</span>
+            </div>
+            <p class="dash-signal-copy"><?= $pantryIn ?> ready · <?= $pantryLow ?> low · <?= $pantryOut ?> out</p>
+            <div class="dash-pantry-bar" aria-hidden="true">
+                <span class="in" style="--seg: <?= $pantryInPercent ?>%"></span>
+                <span class="low" style="--seg: <?= $pantryLowPercent ?>%"></span>
+                <span class="out" style="--seg: <?= $pantryOutPercent ?>%"></span>
+            </div>
+            <div class="dash-pantry-legend">
+                <span><i class="in"></i>Ready</span>
+                <span><i class="low"></i>Low</span>
+                <span><i class="out"></i>Out</span>
+            </div>
+        </article>
     </section>
 
     <section class="dash-kpis" aria-label="Business overview">
@@ -1341,10 +3353,10 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
     </section>
 
     <div class="dash-main-grid">
-        <section class="dash-panel">
+        <section class="dash-panel dash-panel--sales">
             <div class="dash-panel-head">
                 <div class="dash-panel-title">
-                    <span class="dash-panel-icon"><?= $icon('chart') ?></span>
+                    <span class="dash-panel-icon dash-panel-icon--peach"><?= $icon('chart') ?></span>
                     <div>
                         <h2>Sales Overview</h2>
                         <span class="dash-panel-subtitle">Revenue and order volume from successful payments</span>
@@ -1380,10 +3392,10 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
             </div>
         </section>
 
-        <section class="dash-panel">
+        <section class="dash-panel dash-panel--products">
             <div class="dash-panel-head">
                 <div class="dash-panel-title">
-                    <span class="dash-panel-icon"><?= $icon('star') ?></span>
+                    <span class="dash-panel-icon dash-panel-icon--pink"><?= $icon('star') ?></span>
                     <div>
                         <h2>Best-Selling Products</h2>
                         <span class="dash-panel-subtitle">Top 5 by units sold from paid orders</span>
@@ -1399,6 +3411,7 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
                             <?php
                                 $productImage = resolveProductImage(($product['image'] ?? null) ?: null, (string) $product['name'], false);
                                 $categoryLabel = trim((string) ($product['category'] ?? ''));
+                                $unitPercent = max(9, (int) round(((int) $product['units'] / $bestSellerMaxUnits) * 100));
                             ?>
                             <div class="dash-product-row">
                                 <span class="dash-rank <?= $index === 0 ? 'first' : '' ?>"><?= $index + 1 ?></span>
@@ -1414,6 +3427,7 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
                                     <span class="dash-product-cat"><?= $categoryLabel === '' ? 'Uncategorized' : htmlspecialchars($categoryLabel, ENT_QUOTES, 'UTF-8') ?></span>
                                     <span class="dash-product-units"><strong><?= (int) $product['units'] ?></strong> units sold</span>
                                     <span class="dash-product-revenue"><?= $money($product['revenue']) ?></span>
+                                    <span class="dash-product-meter" aria-hidden="true"><span style="--meter: <?= $unitPercent ?>%"></span></span>
                                 </span>
                             </div>
                         <?php endforeach; ?>
@@ -1423,10 +3437,10 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
         </section>
     </div>
 
-    <section class="dash-panel">
+    <section class="dash-panel dash-panel--orders">
         <div class="dash-panel-head">
             <div class="dash-panel-title">
-                <span class="dash-panel-icon"><?= $icon('bag') ?></span>
+                <span class="dash-panel-icon dash-panel-icon--sage"><?= $icon('bag') ?></span>
                 <div>
                     <h2>Order Status Overview</h2>
                     <span class="dash-panel-subtitle">Current order pipeline · click a status to view orders</span>
@@ -1439,7 +3453,7 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
                 <?php foreach ($statusMeta as $statusKey => $meta): ?>
                     <a class="dash-status-card <?= htmlspecialchars($meta['tone'], ENT_QUOTES, 'UTF-8') ?>" href="<?= BASE_URL ?>/modules/orders/orders.php?status=<?= htmlspecialchars($statusKey, ENT_QUOTES, 'UTF-8') ?>">
                         <span class="dash-status-icon"><?= $icon($meta['icon']) ?></span>
-                        <span>
+                        <span class="dash-status-copy">
                             <strong class="dash-status-count"><?= $statusCounts[$statusKey] ?></strong>
                             <span class="dash-status-label"><?= htmlspecialchars($meta['label'], ENT_QUOTES, 'UTF-8') ?></span>
                         </span>
@@ -1450,10 +3464,10 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
     </section>
 
     <div class="dash-main-grid">
-        <section class="dash-panel">
+        <section class="dash-panel dash-panel--transactions">
             <div class="dash-panel-head">
                 <div class="dash-panel-title">
-                    <span class="dash-panel-icon"><?= $icon('card') ?></span>
+                    <span class="dash-panel-icon dash-panel-icon--sky"><?= $icon('card') ?></span>
                     <div>
                         <h2>Recent Transactions</h2>
                         <span class="dash-panel-subtitle">Latest confirmed payments</span>
@@ -1481,12 +3495,12 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
                                 <?php foreach ($recentTransactions as $transaction): ?>
                                     <?php $payment = $paymentMeta((string) $transaction['payment_method']); ?>
                                     <tr>
-                                        <td><strong>#<?= (int) $transaction['order_id'] ?></strong></td>
-                                        <td><?= htmlspecialchars((string) $transaction['customer_name'], ENT_QUOTES, 'UTF-8') ?></td>
-                                        <td><?= htmlspecialchars(date('M j, g:i A', strtotime((string) $transaction['created_at'])), ENT_QUOTES, 'UTF-8') ?></td>
-                                        <td><strong><?= $money($transaction['amount']) ?></strong></td>
-                                        <td><span class="dash-badge <?= htmlspecialchars($payment['class'], ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($payment['label'], ENT_QUOTES, 'UTF-8') ?></span></td>
-                                        <td><span class="dash-badge paid">Paid</span></td>
+                                        <td data-label="Order ID"><strong>#<?= (int) $transaction['order_id'] ?></strong></td>
+                                        <td data-label="Customer"><?= htmlspecialchars((string) $transaction['customer_name'], ENT_QUOTES, 'UTF-8') ?></td>
+                                        <td data-label="Date &amp; Time"><?= htmlspecialchars(date('M j, g:i A', strtotime((string) $transaction['created_at'])), ENT_QUOTES, 'UTF-8') ?></td>
+                                        <td data-label="Total"><strong><?= $money($transaction['amount']) ?></strong></td>
+                                        <td data-label="Payment"><span class="dash-badge <?= htmlspecialchars($payment['class'], ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($payment['label'], ENT_QUOTES, 'UTF-8') ?></span></td>
+                                        <td data-label="Status"><span class="dash-badge paid">Paid</span></td>
                                     </tr>
                                 <?php endforeach; ?>
                             </tbody>
@@ -1496,10 +3510,10 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
             </div>
         </section>
 
-        <section class="dash-panel">
+        <section class="dash-panel dash-panel--inventory">
             <div class="dash-panel-head">
                 <div class="dash-panel-title">
-                    <span class="dash-panel-icon"><?= $icon('box') ?></span>
+                    <span class="dash-panel-icon dash-panel-icon--butter"><?= $icon('box') ?></span>
                     <div>
                         <h2>Inventory Overview</h2>
                         <span class="dash-panel-subtitle">Stock health and restock alerts</span>
@@ -1524,6 +3538,7 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
                                 $stateLabel = $itemState === 'out' ? 'Out of Stock' : 'Low Stock';
                                 $currentStock = (float) $item['stock_quantity'];
                                 $minimumStock = (float) $item['min_stock_level'];
+                                $stockPercent = $minimumStock > 0 ? max(0, min(100, ($currentStock / $minimumStock) * 100)) : ($currentStock > 0 ? 100 : 0);
                             ?>
                             <div class="dash-inv-row <?= htmlspecialchars($itemState, ENT_QUOTES, 'UTF-8') ?>">
                                 <div class="dash-inv-row-top">
@@ -1531,6 +3546,7 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
                                     <span class="dash-inv-state"><span class="dash-state-dot"></span><?= $stateLabel ?></span>
                                 </div>
                                 <div class="dash-inv-meta"><?= number_format($currentStock, 1) ?> <?= htmlspecialchars((string) $item['unit'], ENT_QUOTES, 'UTF-8') ?> left · min <?= number_format($minimumStock, 1) ?> <?= htmlspecialchars((string) $item['unit'], ENT_QUOTES, 'UTF-8') ?></div>
+                                <div class="dash-inv-meter" aria-hidden="true"><span style="--stock: <?= number_format($stockPercent, 1, '.', '') ?>%"></span></div>
                             </div>
                         <?php endforeach; ?>
                     </div>
@@ -1540,10 +3556,10 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
     </div>
 
     <div class="dash-bottom-grid">
-        <section class="dash-panel">
+        <section class="dash-panel dash-panel--payments">
             <div class="dash-panel-head">
                 <div class="dash-panel-title">
-                    <span class="dash-panel-icon"><?= $icon('chart') ?></span>
+                    <span class="dash-panel-icon dash-panel-icon--lilac"><?= $icon('chart') ?></span>
                     <div>
                         <h2>Payment Breakdown</h2>
                         <span class="dash-panel-subtitle">Confirmed payments by method</span>
@@ -1551,24 +3567,17 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
                 </div>
             </div>
             <div class="dash-panel-body">
-                <div class="dash-payment-layout">
-                    <div class="dash-donut-wrap">
-                        <svg id="paymentDonut" viewBox="0 0 140 140" role="img" aria-label="Payment method breakdown"></svg>
-                        <div class="dash-donut-center">
-                            <span>Total</span>
-                            <strong id="paymentTotal">₱0.00</strong>
-                        </div>
-                    </div>
-                    <div class="dash-payment-list" id="paymentLegend"></div>
+                <div class="payment-breakdown-root" id="payment-breakdown-root">
+                    <p class="dash-empty">Loading payment mix…</p>
                 </div>
-                <div class="dash-empty" id="paymentEmpty" hidden>No confirmed payments yet.</div>
+                <noscript><p class="dash-empty">Enable JavaScript to view the payment chart.</p></noscript>
             </div>
         </section>
 
-        <section class="dash-panel">
+        <section class="dash-panel dash-panel--peak">
             <div class="dash-panel-head">
                 <div class="dash-panel-title">
-                    <span class="dash-panel-icon"><?= $icon('clock') ?></span>
+                    <span class="dash-panel-icon dash-panel-icon--mint"><?= $icon('clock') ?></span>
                     <div>
                         <h2>Peak Business Hours</h2>
                         <span class="dash-panel-subtitle">Busiest hour from historical orders</span>
@@ -1600,7 +3609,6 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
 <script>
 (function () {
     const chartData = <?= $chartJson ?>;
-    const paymentData = <?= $paymentJson ?>;
     const notifications = <?= $notificationJson ?>;
     const svg = document.getElementById('salesChart');
     const tooltip = document.getElementById('chartTooltip');
@@ -1740,60 +3748,6 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
 
     renderChart('today');
 
-    const donut = document.getElementById('paymentDonut');
-    const legend = document.getElementById('paymentLegend');
-    const paymentTotal = document.getElementById('paymentTotal');
-    const paymentEmpty = document.getElementById('paymentEmpty');
-    const totalPayment = paymentData.reduce(function (sum, item) { return sum + (Number(item.total) || 0); }, 0);
-
-    donut.replaceChildren();
-    legend.replaceChildren();
-    paymentTotal.textContent = currency(totalPayment);
-    paymentEmpty.hidden = totalPayment > 0;
-
-    donut.appendChild(make('circle', {
-        cx: 70, cy: 70, r: 52, fill: 'none', stroke: '#f1e8dd', 'stroke-width': 16
-    }));
-
-    if (totalPayment > 0) {
-        const circumference = 2 * Math.PI * 52;
-        let offset = 0;
-        paymentData.forEach(function (item) {
-            const amount = Number(item.total) || 0;
-            if (amount <= 0) return;
-            const length = (amount / totalPayment) * circumference;
-            donut.appendChild(make('circle', {
-                cx: 70, cy: 70, r: 52, fill: 'none', stroke: item.color,
-                'stroke-width': 16, 'stroke-dasharray': length + ' ' + (circumference - length),
-                'stroke-dashoffset': -offset, transform: 'rotate(-90 70 70)'
-            }));
-            offset += length;
-
-            const row = document.createElement('div');
-            row.className = 'dash-payment-row';
-            const dot = document.createElement('span');
-            dot.className = 'dash-payment-dot';
-            dot.style.background = item.color;
-            const info = document.createElement('span');
-            const name = document.createElement('span');
-            name.className = 'dash-payment-name';
-            name.textContent = item.label;
-            const meta = document.createElement('span');
-            meta.className = 'dash-payment-meta';
-            meta.textContent = item.orders + (item.orders === 1 ? ' order' : ' orders');
-            info.append(name, meta);
-            const value = document.createElement('span');
-            value.className = 'dash-payment-value';
-            value.textContent = currency(amount);
-            const percent = document.createElement('span');
-            percent.className = 'dash-payment-percent';
-            percent.textContent = ((amount / totalPayment) * 100).toFixed(1) + '%';
-            value.appendChild(percent);
-            row.append(dot, info, value);
-            legend.appendChild(row);
-        });
-    }
-
     const bell = document.querySelector('.navbar-notif');
     if (bell && notifications.length) {
         const panel = document.createElement('div');
@@ -1838,5 +3792,10 @@ body.dashboard-page.dark-mode .dash-chart-grid { stroke: rgba(255, 255, 255, 0.1
     }
 })();
 </script>
+
+<script>
+window.__PAYMENT_BREAKDOWN__ = <?= $paymentJson ?>;
+</script>
+<script src="<?= BASE_URL ?>/assets/payment-breakdown/payment-breakdown.js?v=<?= @filemtime(__DIR__ . '/../../assets/payment-breakdown/payment-breakdown.js') ?: '1' ?>" defer></script>
 
 <?php require_once __DIR__ . '/../../includes/dashboard_footer.php'; ?>

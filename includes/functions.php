@@ -30,6 +30,13 @@ function resolveProductImage(?string $storedImage, string $name, bool $useDefaul
     $baseUrl = rtrim(BASE_URL, '/');
     $root = dirname(__DIR__);
 
+    if (in_array(strtolower(trim($name)), ['cappuccino', 'caramel macchiato', 'iced americano', 'latte', 'spanish latte', 'blueberry muffin', 'caramel frappe', 'cheesecake', 'cookies & cream frappe', 'mocha frappe', 'okinawa milk tea', 'taro milk tea', 'iced tea', 'matcha latte', 'cookies'], true)) {
+        $illustration = productImageFile($name);
+        if ($illustration !== null) {
+            return $baseUrl . '/assets/images/' . $illustration;
+        }
+    }
+
     if (!empty($storedImage)) {
         $relative = $storedImage;
         if (preg_match('#^https?://#i', $relative)) {
@@ -62,19 +69,21 @@ function productImageFile(string $name): ?string
 {
     $imageMap = [
         'americano' => 'americano.jpeg',
-        'iced americano' => 'americano.jpeg',
-        'latte' => 'latte.jpg',
-        'cappuccino' => 'cappuccino.jpeg',
-        'caramel macchiato' => 'caramel_macchiato.jpg',
-        'spanish latte' => 'spanish_latte.jpeg',
-        'mocha frappe' => 'mocha_frappe.jpg',
-        'caramel frappe' => 'caramel_frappe.webp',
-        'cookies & cream frappe' => 'cookies_&_cream_frappe.webp',
-        'cookies' => 'cookies.svg',
-        'matcha latte' => 'matcha_latte.jpg',
-        'iced tea' => 'iced_tea.jpeg',
-        'blueberry muffin' => 'blueberry_muffin.jpeg',
-        'cheesecake' => 'cheesecake.svg',
+        'iced americano' => 'iced-americano-illustration.png',
+        'latte' => 'latte-illustration.png',
+        'cappuccino' => 'cappuccino-illustration.png',
+        'caramel macchiato' => 'caramel-macchiato-illustration.png',
+        'spanish latte' => 'spanish-latte-illustration.png',
+        'mocha frappe' => 'mocha-frappe-illustration.png',
+        'caramel frappe' => 'caramel-frappe-illustration.png',
+        'okinawa milk tea' => 'okinawa-milk-tea-illustration.png',
+        'taro milk tea' => 'taro-milk-tea-illustration.png',
+        'cookies & cream frappe' => 'cookies-and-cream-illustration.png',
+        'cookies' => 'cookies-illustration.png',
+        'matcha latte' => 'matcha-latte-illustration.png',
+        'iced tea' => 'iced-tea-illustration.png',
+        'blueberry muffin' => 'blueberry-muffin-illustration.png',
+        'cheesecake' => 'cheesecake-illustration.png',
     ];
 
     $root = dirname(__DIR__);

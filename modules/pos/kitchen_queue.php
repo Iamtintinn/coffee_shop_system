@@ -114,7 +114,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['action']) && $_GET['act
 
 $page_title = 'Kitchen Queue';
 $body_class = 'kitchen-queue-page';
-require_once __DIR__ . '/../../includes/header.php';
+require_once __DIR__ . '/../../includes/dashboard_header.php';
 ?>
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
 <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
@@ -490,6 +490,278 @@ html, body {
     font-weight: 500;
     margin-right: 4px;
 }
+
+body.kitchen-queue-page {
+    --kq-bg: var(--app-bg);
+    --kq-card-bg: var(--app-surface);
+    --kq-border: var(--app-border);
+    --kq-text: var(--app-text);
+    --kq-muted: var(--app-muted);
+    --kq-gold: var(--app-accent);
+    --kq-gold-light: var(--app-accent-soft);
+    height: auto;
+    min-height: 100vh;
+    background: var(--app-bg);
+    color: var(--app-text);
+    font-family: 'Plus Jakarta Sans', sans-serif;
+}
+
+body.kitchen-queue-page.dark-mode {
+    --kq-pending: #e7bd53;
+    --kq-preparing: #75b7e5;
+    --kq-ready: #79c99a;
+}
+
+body.kitchen-queue-page .app-shell-main {
+    min-height: 100vh;
+}
+
+body.kitchen-queue-page .app-content.dashboard-content {
+    padding: 24px 28px 36px;
+}
+
+body.kitchen-queue-page .kq-header {
+    position: static;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    gap: 20px;
+    padding: 20px 24px;
+    border: 1px solid var(--app-border);
+    border-radius: 20px;
+    background: var(--app-surface);
+    box-shadow: var(--app-shadow);
+}
+
+body.kitchen-queue-page .kq-header-left .kq-logo {
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+    background: var(--app-accent-soft);
+    color: var(--app-accent-strong);
+}
+
+body.kitchen-queue-page .kq-header-left h1 {
+    color: var(--app-text);
+    font-family: 'Plus Jakarta Sans', sans-serif;
+    font-size: 15px;
+    font-weight: 800;
+}
+
+body.kitchen-queue-page .kq-header-left .kq-sub,
+body.kitchen-queue-page .kq-header-center .kq-count,
+body.kitchen-queue-page .kq-header-right .kq-clock {
+    color: var(--app-muted);
+}
+
+body.kitchen-queue-page .kq-header-center h2 {
+    color: var(--app-text);
+    font-size: 19px;
+    letter-spacing: -0.02em;
+}
+
+body.kitchen-queue-page .kq-header-right {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+}
+
+body.kitchen-queue-page .kq-back-btn {
+    border: 1px solid var(--app-border);
+    border-radius: 11px;
+    background: var(--app-surface-soft);
+    color: var(--app-text-soft);
+    font-size: 12px;
+    font-weight: 700;
+}
+
+body.kitchen-queue-page .kq-back-btn:hover {
+    border-color: var(--app-border-strong);
+    background: var(--app-accent-soft);
+    color: var(--app-accent-strong);
+}
+
+body.kitchen-queue-page .kq-container {
+    max-width: none;
+    padding: 20px 0 0;
+}
+
+body.kitchen-queue-page .kq-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+    gap: 18px;
+}
+
+body.kitchen-queue-page .kq-card {
+    min-width: 0;
+    padding: 20px;
+    border-color: var(--app-border);
+    border-radius: 18px;
+    background: var(--app-surface);
+    box-shadow: 0 10px 26px rgba(69, 42, 24, 0.06);
+}
+
+body.kitchen-queue-page .kq-card:hover {
+    border-color: var(--app-border-strong);
+    box-shadow: var(--app-shadow);
+}
+
+body.kitchen-queue-page .kq-order-num {
+    color: var(--app-accent-strong);
+    font-size: 40px;
+}
+
+body.kitchen-queue-page .kq-receipt,
+body.kitchen-queue-page .kq-cust-tag {
+    border: 1px solid var(--app-border);
+    background: var(--app-surface-soft);
+    color: var(--app-muted);
+}
+
+body.kitchen-queue-page .kq-meta,
+body.kitchen-queue-page .kq-meta strong {
+    color: var(--app-text-soft);
+}
+
+body.kitchen-queue-page .kq-meta i {
+    color: var(--app-accent);
+}
+
+body.kitchen-queue-page .kq-item {
+    border-color: var(--app-border);
+}
+
+body.kitchen-queue-page .kq-item-name {
+    color: var(--app-text);
+}
+
+body.kitchen-queue-page .kq-item-qty,
+body.kitchen-queue-page .kq-addon-tag {
+    background: var(--app-accent-soft);
+    color: var(--app-accent-strong);
+}
+
+body.kitchen-queue-page .kq-card-footer {
+    border-color: var(--app-border);
+}
+
+body.kitchen-queue-page .kq-total {
+    color: var(--app-accent-strong);
+}
+
+body.kitchen-queue-page .kq-status-btn {
+    font-family: 'Plus Jakarta Sans', sans-serif;
+}
+
+body.kitchen-queue-page .kq-empty {
+    padding: 72px 20px;
+    border: 1px dashed var(--app-border-strong);
+    border-radius: 18px;
+    background: var(--app-surface);
+}
+
+body.kitchen-queue-page .kq-empty i {
+    color: var(--app-accent);
+}
+
+body.kitchen-queue-page .kq-empty h3,
+body.kitchen-queue-page .kq-empty p {
+    color: var(--app-muted);
+}
+
+body.kitchen-queue-page .kq-modal-content {
+    border-color: var(--app-border);
+    border-radius: 18px;
+    background: var(--app-surface);
+    color: var(--app-text);
+    box-shadow: var(--app-shadow);
+}
+
+body.kitchen-queue-page .kq-modal-content .modal-header {
+    border-color: var(--app-border);
+}
+
+body.kitchen-queue-page .kq-modal-content .modal-title {
+    color: var(--app-text);
+}
+
+body.kitchen-queue-page .kq-modal-content .btn-close-white {
+    filter: none;
+    opacity: 0.7;
+}
+
+body.kitchen-queue-page.dark-mode .kq-modal-content .btn-close-white {
+    filter: invert(1) grayscale(100%) brightness(200%);
+}
+
+body.kitchen-queue-page .hist-item {
+    border-color: var(--app-border);
+}
+
+body.kitchen-queue-page .hist-item-cust {
+    color: var(--app-muted);
+}
+
+body.kitchen-queue-page .hist-addon-tag {
+    background: var(--app-accent-soft);
+    color: var(--app-accent-strong);
+}
+
+.kq-history-card {
+    margin-bottom: 10px;
+    padding: 14px;
+    border: 1px solid var(--app-border);
+    border-radius: 12px;
+    background: var(--app-surface-soft);
+}
+
+.kq-history-receipt,
+.kq-history-meta {
+    color: var(--app-muted);
+}
+
+.kq-history-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 8px;
+    font-size: 11px;
+}
+
+.kq-history-items,
+.kq-history-footer {
+    border-color: var(--app-border) !important;
+}
+
+.kq-history-empty {
+    padding: 40px;
+    color: var(--app-muted);
+    text-align: center;
+}
+
+@media (max-width: 768px) {
+    body.kitchen-queue-page .app-content.dashboard-content {
+        padding: 16px;
+    }
+
+    body.kitchen-queue-page .kq-header {
+        grid-template-columns: 1fr;
+        justify-items: start;
+        gap: 14px;
+        padding: 18px;
+    }
+
+    body.kitchen-queue-page .kq-header-center {
+        text-align: left;
+    }
+
+    body.kitchen-queue-page .kq-header-right {
+        justify-content: flex-start;
+        width: 100%;
+    }
+
+    body.kitchen-queue-page .kq-container {
+        padding-top: 16px;
+    }
+}
 </style>
 
 <div class="kq-header">
@@ -656,7 +928,7 @@ function openOrderHistory() {
     if (!historyModalInstance) {
         historyModalInstance = new bootstrap.Modal(document.getElementById('orderHistoryModal'));
     }
-    document.getElementById('orderHistoryBody').innerHTML = '<div style="text-align:center;padding:40px;color:rgba(255,255,255,0.3);"><div class="spinner-border" role="status"></div><p class="mt-2">Loading history...</p></div>';
+    document.getElementById('orderHistoryBody').innerHTML = '<div class="kq-history-empty"><div class="spinner-border" role="status"></div><p class="mt-2">Loading history...</p></div>';
     historyModalInstance.show();
     fetchOrderHistory();
 }
@@ -684,7 +956,7 @@ function formatCustomizations(item) {
 function renderOrderHistory(orders) {
     const container = document.getElementById('orderHistoryBody');
     if (!orders.length) {
-        container.innerHTML = '<div style="text-align:center;padding:40px;color:rgba(255,255,255,0.2);"><i class="bi bi-inbox" style="font-size:36px;display:block;margin-bottom:10px;"></i><p>No completed orders yet.</p></div>';
+        container.innerHTML = '<div class="kq-history-empty"><i class="bi bi-inbox" style="font-size:36px;display:block;margin-bottom:10px;"></i><p>No completed orders yet.</p></div>';
         return;
     }
     let html = '';
@@ -722,19 +994,19 @@ function renderOrderHistory(orders) {
             itemsHtml += '</div>';
         });
 
-        html += '<div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.06);border-radius:10px;padding:14px;margin-bottom:10px;">'
+        html += '<div class="kq-history-card">'
             + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">'
-            + '<div><span style="display:inline-flex;align-items:center;justify-content:center;min-width:36px;height:22px;padding:0 7px;border-radius:5px;background:var(--kq-gold);color:#1a0f0a;font-size:12px;font-weight:800;margin-right:8px;">Q' + qnum + '</span><span style="font-size:11px;color:rgba(255,255,255,0.35);">' + rec + '</span></div>'
+            + '<div><span style="display:inline-flex;align-items:center;justify-content:center;min-width:36px;height:22px;padding:0 7px;border-radius:5px;background:var(--kq-gold);color:#1a0f0a;font-size:12px;font-weight:800;margin-right:8px;">Q' + qnum + '</span><span class="kq-history-receipt" style="font-size:11px;">' + rec + '</span></div>'
             + '<span style="font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;padding:2px 8px;border-radius:4px;background:rgba(46,204,113,0.15);color:#2ecc71;">Completed</span>'
             + '</div>'
-            + '<div style="display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:rgba(255,255,255,0.45);margin-bottom:8px;">'
+            + '<div class="kq-history-meta">'
             + '<span><i class="bi bi-person me-1"></i>' + customer + '</span>'
             + '<span><i class="bi bi-person-badge me-1"></i>' + cashier + '</span>'
             + '<span><i class="bi bi-credit-card me-1"></i>' + pmt + '</span>'
             + '<span><i class="bi bi-clock me-1"></i>' + dt + '</span>'
             + '</div>'
-            + '<div style="border-top:1px solid rgba(255,255,255,0.06);padding-top:8px;">' + itemsHtml + '</div>'
-            + '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);">'
+            + '<div class="kq-history-items" style="border-top:1px solid;padding-top:8px;">' + itemsHtml + '</div>'
+            + '<div class="kq-history-footer" style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid;">'
             + '<span style="font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:#2ecc71;padding:2px 8px;border-radius:4px;background:rgba(46,204,113,0.1);">Paid</span>'
             + '<span style="font-size:18px;font-weight:800;color:var(--kq-gold);">₱' + grandTotal + '</span>'
             + '</div>'
@@ -751,4 +1023,4 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 </script>
 
-<?php require_once __DIR__ . '/../../includes/footer.php'; ?>
+<?php require_once __DIR__ . '/../../includes/dashboard_footer.php'; ?>

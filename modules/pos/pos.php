@@ -10,9 +10,25 @@ if (!$isMayaReturn) {
     requireLogin();
 }
 
-function resolvePosDiscount(PDO $pdo, float $subtotal, string $mode, string $code): array
+function resolvePosDiscount(
+    PDO $pdo,
+    float $subtotal,
+    string $mode,
+    string $code,
+    array $items,
+    ?array $customer,
+    bool $walkInAttested
+): array
 {
-    $noDiscount = ['code' => null, 'stored_type' => null, 'amount' => 0.0, 'label' => 'None'];
+    $noDiscount = [
+        'code' => null,
+        'stored_type' => null,
+        'amount' => 0.0,
+        'label' => 'None',
+        'tax_exempt_amount' => 0.0,
+        'tax_removed_amount' => 0.0,
+        'vat_amount' => round($subtotal - ($subtotal / 1.12), 2),
+    ];
 
     if ($mode === 'none' || $code === '') {
         return $noDiscount;
@@ -27,41 +43,125 @@ function resolvePosDiscount(PDO $pdo, float $subtotal, string $mode, string $cod
         throw new Exception('Invalid discount code.');
     }
 
-    if ($mode === 'category' && !in_array($code, ['SENIOR', 'PWD', 'STUDENT', 'EMPLOYEE'], true)) {
+    $supportedCategories = ['SENIOR', 'PWD', 'STUDENT', 'EMPLOYEE'];
+    if ($mode === 'category' && !in_array($code, $supportedCategories, true)) {
         throw new Exception('Invalid discount category.');
     }
 
-    $stmt = $pdo->prepare("
-        SELECT code, name, type, value, minimum_purchase
-        FROM discounts
-        WHERE UPPER(code) = ?
-          AND status = 'active'
-          AND value > 0
-          AND (valid_from IS NULL OR valid_from <= CURDATE())
-          AND (valid_until IS NULL OR valid_until >= CURDATE())
-        LIMIT 1
-    ");
-    $stmt->execute([$code]);
-    $discount = $stmt->fetch();
+    if ($mode === 'category') {
+        $category = strtolower($code);
+        $stmt = $pdo->prepare("
+            SELECT discount_id, code, name, type, value, minimum_purchase, category,
+                   tax_treatment, eligibility_rules_confirmed, requires_verified_customer
+            FROM discounts
+            WHERE category = ?
+              AND status = 'active'
+              AND value > 0
+              AND (valid_from IS NULL OR valid_from <= CURDATE())
+              AND (valid_until IS NULL OR valid_until >= CURDATE())
+            ORDER BY discount_id
+        ");
+        $stmt->execute([$category]);
+        $matchingDiscounts = $stmt->fetchAll();
+        if (count($matchingDiscounts) > 1) {
+            throw new Exception('More than one active discount is configured for this category. Ask an administrator to resolve it.');
+        }
+        $discount = $matchingDiscounts[0] ?? false;
+    } else {
+        $stmt = $pdo->prepare("
+            SELECT discount_id, code, name, type, value, minimum_purchase, category,
+                   tax_treatment, eligibility_rules_confirmed, requires_verified_customer
+            FROM discounts
+            WHERE UPPER(code) = ?
+              AND category = 'promo'
+              AND status = 'active'
+              AND value > 0
+              AND (valid_from IS NULL OR valid_from <= CURDATE())
+              AND (valid_until IS NULL OR valid_until >= CURDATE())
+            LIMIT 1
+        ");
+        $stmt->execute([$code]);
+        $discount = $stmt->fetch();
+    }
 
     if (!$discount) {
         throw new Exception('The selected discount is not currently available.');
     }
 
+    $isStatutory = in_array($discount['category'], ['senior', 'pwd'], true);
+    if ($isStatutory && (
+        $discount['tax_treatment'] !== 'statutory_vat_exempt'
+        || (int) $discount['eligibility_rules_confirmed'] !== 1
+        || $discount['type'] !== 'percentage'
+        || (float) $discount['value'] !== 20.0
+    )) {
+        throw new Exception('This statutory discount is unavailable until an administrator confirms its 20% rate and VAT treatment.');
+    }
+
+    $isEligibilityDiscount = $discount['category'] !== 'promo';
+    if ($isEligibilityDiscount) {
+        if ($customer !== null) {
+            if (
+                $customer['discount_category'] !== $discount['category']
+                || $customer['discount_verification_status'] !== 'verified'
+                || empty($customer['discount_verified_at'])
+                || (!empty($customer['discount_expires_at']) && $customer['discount_expires_at'] < date('Y-m-d'))
+            ) {
+                throw new Exception('The registered customer is not currently verified for this discount category.');
+            }
+        } elseif (!$walkInAttested) {
+            throw new Exception('Confirm that the walk-in customer presented valid eligibility before applying this discount.');
+        }
+    } elseif (!empty($discount['requires_verified_customer']) && (
+        $customer === null
+        || $customer['discount_verification_status'] !== 'verified'
+        || empty($customer['discount_verified_at'])
+        || (!empty($customer['discount_expires_at']) && $customer['discount_expires_at'] < date('Y-m-d'))
+    )) {
+        throw new Exception('This promotion requires a registered customer with current, verified eligibility.');
+    }
+
+    $productStmt = $pdo->prepare("SELECT product_id FROM discount_products WHERE discount_id = ?");
+    $productStmt->execute([(int) $discount['discount_id']]);
+    $eligibleProductIds = array_map('intval', $productStmt->fetchAll(PDO::FETCH_COLUMN));
+    if ($isStatutory && empty($eligibleProductIds)) {
+        throw new Exception('This statutory discount is unavailable until eligible products are configured.');
+    }
+
+    $eligibleSubtotal = 0.0;
+    foreach ($items as $item) {
+        if (empty($eligibleProductIds) || in_array((int) $item['id'], $eligibleProductIds, true)) {
+            $eligibleSubtotal += (float) $item['qty'] * (float) $item['unit_price'];
+        }
+    }
+    $eligibleSubtotal = round($eligibleSubtotal, 2);
+    if ($eligibleSubtotal <= 0) {
+        throw new Exception('The selected discount does not apply to any products in this order.');
+    }
+
     $minimumPurchase = (float) $discount['minimum_purchase'];
-    if ($subtotal + 0.001 < $minimumPurchase) {
+    if ($eligibleSubtotal + 0.001 < $minimumPurchase) {
         throw new Exception('Minimum purchase for ' . $discount['name'] . ' is ₱' . number_format($minimumPurchase, 2) . '.');
     }
 
     $rawValue = (float) $discount['value'];
-    if ($discount['type'] === 'percentage') {
-        $amount = $subtotal * (min($rawValue, 100) / 100);
+    $taxExemptAmount = 0.0;
+    if ($isStatutory) {
+        $taxExemptAmount = round($eligibleSubtotal / 1.12, 2);
+        $amount = $taxExemptAmount * 0.20;
+        $vatAmount = round(($subtotal - $eligibleSubtotal) - (($subtotal - $eligibleSubtotal) / 1.12), 2);
+    } elseif ($discount['type'] === 'percentage') {
+        $amount = $eligibleSubtotal * (min($rawValue, 100) / 100);
     } else {
         $amount = $rawValue;
     }
 
-    $amount = round(min($subtotal, max(0, $amount)), 2);
-    $storedType = $mode === 'promo' ? 'promo:' . $code : $code;
+    $amount = round(min($eligibleSubtotal, max(0, $amount)), 2);
+    if (!$isStatutory) {
+        $vatableTotal = max(0, $subtotal - $amount);
+        $vatAmount = round($vatableTotal - ($vatableTotal / 1.12), 2);
+    }
+    $storedType = $mode === 'promo' ? 'promo:' . $discount['code'] : $discount['code'];
 
     if (strlen($storedType) > 50) {
         throw new Exception('Discount code is too long to record.');
@@ -72,6 +172,9 @@ function resolvePosDiscount(PDO $pdo, float $subtotal, string $mode, string $cod
         'stored_type' => $storedType,
         'amount' => $amount,
         'label' => $discount['name'],
+        'tax_exempt_amount' => $taxExemptAmount,
+        'tax_removed_amount' => $isStatutory ? round($eligibleSubtotal - $taxExemptAmount, 2) : 0.0,
+        'vat_amount' => $vatAmount,
     ];
 }
 
@@ -352,9 +455,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         $subtotal = round($subtotal, 2);
         $discountMode = strtolower(trim((string) ($data['discount_mode'] ?? 'none')));
         $discountCode = is_scalar($data['discount_code'] ?? null) ? (string) $data['discount_code'] : '';
-        $discount = resolvePosDiscount($pdo, $subtotal, $discountMode, $discountCode);
-        $totalAmount = round(max(0, $subtotal - $discount['amount']), 2);
-
         $rawCustomerName = $data['customer_name'] ?? 'Walk-in Customer';
         $customerName = is_scalar($rawCustomerName) ? trim((string) $rawCustomerName) : '';
         if ($customerName === '') {
@@ -362,13 +462,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         }
         $customerName = substr($customerName, 0, 100);
         $customerId = null;
+        $customer = null;
+        $rawCustomerId = $data['customer_id'] ?? null;
 
-        if ($customerName !== 'Walk-in Customer') {
+        if ($rawCustomerId !== null && $rawCustomerId !== '') {
+            if (!is_scalar($rawCustomerId) || filter_var($rawCustomerId, FILTER_VALIDATE_INT) === false) {
+                throw new Exception('Invalid registered customer selection.');
+            }
+            $customerId = (int) $rawCustomerId;
+        } elseif ($customerName !== 'Walk-in Customer') {
             $customerLookup = $pdo->prepare("SELECT customer_id FROM customers WHERE name = ? AND status = 'active' LIMIT 1");
             $customerLookup->execute([$customerName]);
             $matchedCustomerId = $customerLookup->fetchColumn();
-            $customerId = $matchedCustomerId !== false ? (int) $matchedCustomerId : null;
+            if ($matchedCustomerId !== false) {
+                $customerId = (int) $matchedCustomerId;
+            } else {
+                throw new Exception('Select an active registered customer or choose Walk-in Customer.');
+            }
         }
+
+        if ($customerId !== null) {
+            $customerLookup = $pdo->prepare("
+                SELECT customer_id, name, email, phone, discount_category, discount_verification_status,
+                       discount_verified_at, discount_expires_at
+                FROM customers
+                WHERE customer_id = ? AND status = 'active'
+                LIMIT 1
+            ");
+            $customerLookup->execute([$customerId]);
+            $customer = $customerLookup->fetch() ?: null;
+            if (!$customer) {
+                throw new Exception('The selected customer is no longer active.');
+            }
+            $customerName = (string) $customer['name'];
+        }
+
+        $walkInAttested = filter_var($data['walkin_discount_attested'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $discount = resolvePosDiscount($pdo, $subtotal, $discountMode, $discountCode, $items, $customer, $walkInAttested);
+        $totalAmount = round(max(0, $subtotal - $discount['amount'] - $discount['tax_removed_amount']), 2);
 
         $paymentMethod = strtolower(trim((string) ($data['payment_method'] ?? 'cash')));
         if (!in_array($paymentMethod, ['cash', 'card', 'qrph', 'maya'], true)) {
@@ -502,10 +633,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
             $paymentStatus = 'pending';
         }
 
-        $stmt = $pdo->prepare("INSERT INTO transactions (order_id, amount, payment_method, payment_status, maya_return_token_hash, reference_number, cash_received, change_due, discount_type, discount_amount, receipt_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        $stmt = $pdo->prepare("INSERT INTO transactions (order_id, amount, subtotal_amount, payment_method, payment_status, maya_return_token_hash, reference_number, cash_received, change_due, discount_type, discount_amount, tax_exempt_amount, vat_amount, receipt_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
         $stmt->execute([
             $orderId,
             $totalAmount,
+            $subtotal,
             $paymentMethod,
             $paymentStatus,
             $mayaReturnTokenHash,
@@ -514,6 +646,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
             $changeDue,
             $discount['stored_type'],
             $discount['amount'],
+            $discount['tax_exempt_amount'],
+            $discount['vat_amount'],
             $receiptNumber
         ]);
 
@@ -524,6 +658,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
             'receipt_number' => $receiptNumber,
             'subtotal' => $subtotal,
             'discount_amount' => $discount['amount'],
+            'tax_exempt_amount' => $discount['tax_exempt_amount'],
+            'tax_removed_amount' => $discount['tax_removed_amount'],
+            'vat_amount' => $discount['vat_amount'],
             'grand_total' => $totalAmount,
             'payment_url' => $mayaRedirectUrl,
             'qr_code_body' => $mayaQrCodeBody,
@@ -650,7 +787,8 @@ $availableProductPercent = count($products) > 0
     : 0;
 
 $stmt = $pdo->query("
-    SELECT code, name, type, value, minimum_purchase
+    SELECT discount_id, code, name, type, value, minimum_purchase, category,
+           tax_treatment, eligibility_rules_confirmed, requires_verified_customer
     FROM discounts
     WHERE status = 'active'
       AND value > 0
@@ -659,8 +797,35 @@ $stmt = $pdo->query("
     ORDER BY name
 ");
 $posDiscounts = $stmt->fetchAll();
+$discountProductStmt = $pdo->query("SELECT discount_id, product_id FROM discount_products ORDER BY discount_id, product_id");
+$discountProductMap = [];
+foreach ($discountProductStmt->fetchAll() as $discountProduct) {
+    $discountProductMap[(int) $discountProduct['discount_id']][] = (int) $discountProduct['product_id'];
+}
+foreach ($posDiscounts as &$posDiscount) {
+    $posDiscount['product_ids'] = $discountProductMap[(int) $posDiscount['discount_id']] ?? [];
+}
+unset($posDiscount);
+$posCustomers = $pdo->query("
+    SELECT customer_id, name, discount_category, discount_verification_status,
+           discount_verified_at, discount_expires_at
+    FROM customers
+    WHERE status = 'active'
+    ORDER BY name
+")->fetchAll();
 
 $cashier_name = $_SESSION['full_name'] ?? 'Cashier';
+
+require_once __DIR__ . '/../../includes/user_preferences.php';
+$userPreferences = getUserPreferences($pdo, (int) ($_SESSION['user_id'] ?? 0));
+$_SESSION['user_preferences'] = $userPreferences;
+$use_app_shell = true;
+$page_title = 'Point of Sale';
+$appCurrentPage = 'pos.php';
+$appCurrentDir = 'pos';
+$body_class = 'app-shell-page pos-page'
+    . ($userPreferences['theme'] === 'dark' ? ' dark-mode' : '')
+    . ($userPreferences['sidebar_collapsed'] ? ' sidebar-collapsed' : '');
 
 require_once __DIR__ . '/../../includes/header.php';
 ?>
@@ -2257,6 +2422,20 @@ body.pos-page {
 }
 .discount-feedback.error {
     color: #C62828;
+}
+.walkin-discount-attestation {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 10px;
+    color: #68462e;
+    font-size: 12px;
+    line-height: 1.45;
+}
+.walkin-discount-attestation input {
+    flex: 0 0 auto;
+    margin-top: 2px;
+    accent-color: #6b8f71;
 }
 .discount-hint {
     margin-top: 8px;
@@ -6377,6 +6556,11 @@ body.pos-page {
 }
 </style>
 
+<div class="app-shell">
+    <div class="app-shell-main">
+        <?php require __DIR__ . '/../../includes/app_topbar.php'; ?>
+        <main class="app-content dashboard-content pos-content" id="app-content">
+
 <div class="pos-wrapper">
 
     <aside class="pos-sidebar">
@@ -6384,7 +6568,7 @@ body.pos-page {
             <div class="pos-logo">
                 <img src="<?= BASE_URL ?>/assets/images/brew-bean-logo.svg?v=<?= filemtime(__DIR__ . '/../../assets/images/brew-bean-logo.svg') ?>" alt="" aria-hidden="true">
             </div>
-            <h1>Brew & Bean</h1>
+            <h1>Brew &amp; Bean</h1>
             <p>Point of Sale</p>
         </div>
 
@@ -6785,6 +6969,7 @@ body.pos-page {
                                 <div class="rsc-header"><i class="bi bi-receipt-cutoff"></i>Order Summary</div>
                                 <div class="rsc-row"><span>Subtotal</span><span id="pmtSubtotal">₱0.00</span></div>
                                 <div class="rsc-row"><span>Discount</span><span id="pmtDiscount">₱0.00</span></div>
+                                <div class="rsc-row" id="pmtTaxExemptRow" style="display:none;"><span>VAT-exempt sales</span><span id="pmtTaxExempt">₱0.00</span></div>
                                 <div class="rsc-row"><span>VAT</span><span id="pmtTax">₱0.00</span></div>
                                 <div class="rsc-row rsc-grand-total"><span>Grand Total</span><span id="pmtGrandTotalDisplay">₱0.00</span></div>
                             </div>
@@ -8386,6 +8571,728 @@ body.pos-page {
             width: 100%;
         }
     }
+
+    body.pos-page {
+        min-width: 0;
+        min-height: 100vh;
+        height: auto;
+        overflow-x: hidden;
+        overflow-y: auto;
+        background: var(--app-bg) !important;
+        color: var(--app-text);
+    }
+
+    body.pos-page .app-shell {
+        min-height: 100vh;
+        background: var(--app-bg);
+    }
+
+    body.pos-page .app-shell-main {
+        height: 100vh;
+        min-height: 0;
+        margin-left: 0 !important;
+        overflow: hidden;
+    }
+
+    body.pos-page .app-sidebar-toggle {
+        display: none;
+    }
+
+    body.pos-page .app-content.dashboard-content.pos-content {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+        height: auto;
+        overflow: hidden;
+        padding: 14px;
+        background:
+            radial-gradient(circle at 0% 0%, rgba(255, 255, 255, 0.78), transparent 34%),
+            radial-gradient(circle at 100% 100%, rgba(201, 123, 80, 0.08), transparent 32%),
+            var(--app-bg);
+    }
+
+    body.pos-page .pos-wrapper {
+        display: flex;
+        flex: 1 1 auto;
+        align-items: stretch;
+        gap: 14px;
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        min-height: 420px;
+        max-height: 100%;
+        overflow: hidden;
+        border-radius: 22px;
+    }
+
+    body.pos-page .pos-sidebar {
+        flex: 0 0 clamp(190px, 18vw, 250px);
+        width: auto;
+        min-width: 0;
+        max-width: 250px;
+        overflow-x: hidden;
+        overflow-y: auto;
+        border: 1px solid var(--app-border);
+        border-radius: 20px;
+        background: var(--app-surface);
+        box-shadow: 0 12px 30px rgba(69, 42, 24, 0.07);
+        color: var(--app-text);
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+    }
+
+    body.pos-page .pos-sidebar::before {
+        opacity: 0.12;
+        animation: none;
+    }
+
+    body.pos-page .pos-sidebar::after {
+        display: none;
+    }
+
+    body.pos-page .pos-sidebar-content {
+        min-width: 0;
+        min-height: 0;
+    }
+
+    body.pos-page .pos-sidebar-tabs {
+        padding: 14px 14px 8px;
+    }
+
+    body.pos-page .pos-search-wrap {
+        padding: 8px 14px 12px;
+    }
+
+    body.pos-page .pos-categories {
+        min-width: 0;
+        padding: 4px 12px 14px;
+    }
+
+    body.pos-page .pos-sidebar-footer {
+        border-top-color: var(--app-border);
+    }
+
+    body.pos-page .pos-menu {
+        flex: 1 1 0;
+        width: auto;
+        min-width: 0;
+        max-width: none;
+        overflow: hidden;
+        border: 1px solid var(--app-border);
+        border-radius: 22px;
+        background: var(--app-surface);
+        box-shadow: 0 12px 30px rgba(69, 42, 24, 0.07);
+    }
+
+    body.pos-page .pos-menu-header {
+        flex: 0 0 auto;
+        min-height: 66px;
+        padding: 14px 20px;
+        border-bottom-color: var(--app-border);
+        background: var(--app-surface);
+        color: var(--app-text);
+    }
+
+    body.pos-page .pos-menu-header h2 {
+        color: var(--app-text);
+    }
+
+    body.pos-page .pos-menu-header .count,
+    body.pos-page .pos-clock {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+        color: var(--app-text-soft);
+    }
+
+    body.pos-page .pos-cart {
+        flex: 0 0 clamp(340px, 35vw, 460px);
+        width: auto;
+        min-width: 0;
+        max-width: 460px;
+        min-height: 0;
+        overflow: hidden;
+        border: 1px solid var(--app-border);
+        border-radius: 22px;
+        background: var(--app-surface);
+        box-shadow: 0 12px 30px rgba(69, 42, 24, 0.07);
+        color: var(--app-text);
+    }
+
+    body.pos-page .pos-cart-header {
+        border-bottom-color: var(--app-border);
+        background: var(--app-surface);
+        color: var(--app-text);
+    }
+
+    body.pos-page .pos-cart-header h3 {
+        color: var(--app-text);
+    }
+
+    body.pos-page .pos-cart-items {
+        min-height: 0;
+        background: var(--app-surface);
+    }
+
+    body.pos-page .pos-cart .cart-item {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+        box-shadow: 0 8px 20px rgba(69, 42, 24, 0.05);
+    }
+
+    body.pos-page .pos-cart .cart-item-info .item-name,
+    body.pos-page .pos-cart .cart-item-total {
+        color: var(--app-text);
+    }
+
+    body.pos-page .pos-cart .cart-item-info .item-price,
+    body.pos-page .pos-cart .cart-item .item-details {
+        color: var(--app-muted);
+    }
+
+    body.pos-page .pos-cart .cart-item-qty,
+    body.pos-page .pos-cart .cart-item .remove-btn,
+    body.pos-page .pos-cart .action-btn {
+        border-color: var(--app-border);
+        background: var(--app-surface);
+        color: var(--app-text-soft);
+    }
+
+    body.pos-page .pos-cart-summary {
+        border-top-color: var(--app-border);
+        background: var(--app-surface);
+        color: var(--app-text);
+    }
+
+    body.pos-page .pos-cart-summary .summary-row {
+        color: var(--app-text-soft);
+    }
+
+    body.pos-page .pos-cart-summary .summary-row.total {
+        border-top-color: var(--app-border);
+        color: var(--app-text);
+    }
+
+    body.pos-page .pos-cart .pos-checkout-btn {
+        border: 0;
+        border-radius: 14px;
+        background: linear-gradient(135deg, var(--app-accent), var(--app-accent-strong));
+        box-shadow: 0 10px 24px rgba(69, 42, 24, 0.16);
+        color: #fffaf4;
+    }
+
+    body.pos-page .pos-cart .pos-checkout-btn:hover:not(:disabled) {
+        filter: brightness(1.06);
+    }
+
+    body.pos-page .pos-cart .pos-checkout-btn:disabled {
+        opacity: 0.55;
+    }
+
+    body.pos-page .pos-cart .cart-empty {
+        color: var(--app-muted);
+    }
+
+    body.pos-page .app-footer {
+        flex: 0 0 auto;
+        padding: 8px 18px 10px;
+        border-top-color: var(--app-border);
+    }
+
+    body.pos-page.dark-mode {
+        --pos-ink: #f3e7d8;
+        --pos-muted: #c9b6a5;
+        --pos-menu-bg: #211a15;
+        --pos-cart-bg: #211a15;
+        --pos-line: rgba(231, 205, 177, 0.14);
+        --pos-peach: #e39b6d;
+        --pos-peach-soft: rgba(201, 123, 80, 0.18);
+        --pos-sage-soft: rgba(125, 161, 132, 0.18);
+        background: var(--app-bg) !important;
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode .app-content.dashboard-content.pos-content {
+        background:
+            radial-gradient(circle at 0% 0%, rgba(255, 255, 255, 0.025), transparent 34%),
+            radial-gradient(circle at 100% 100%, rgba(201, 123, 80, 0.055), transparent 32%),
+            var(--app-bg);
+    }
+
+    body.pos-page.dark-mode .pos-sidebar,
+    body.pos-page.dark-mode .pos-menu,
+    body.pos-page.dark-mode .pos-menu-header,
+    body.pos-page.dark-mode .pos-cart,
+    body.pos-page.dark-mode .pos-cart-header,
+    body.pos-page.dark-mode .pos-cart-items,
+    body.pos-page.dark-mode .pos-cart-summary {
+        border-color: var(--app-border);
+        background: var(--app-surface);
+        color: var(--app-text);
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.2);
+    }
+
+    body.pos-page.dark-mode .pos-sidebar::before {
+        opacity: 0.06;
+    }
+
+    body.pos-page.dark-mode .pos-sidebar .pos-categories-label,
+    body.pos-page.dark-mode .pos-sidebar .pos-cashier-info .label,
+    body.pos-page.dark-mode .pos-sidebar .pos-sidebar-status p,
+    body.pos-page.dark-mode .pos-sidebar .pos-sidebar-status-heading span {
+        color: var(--app-muted);
+    }
+
+    body.pos-page.dark-mode .pos-sidebar .pos-cashier,
+    body.pos-page.dark-mode .pos-sidebar .pos-sidebar-status {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode .pos-sidebar .pos-cashier-info .name,
+    body.pos-page.dark-mode .pos-sidebar .pos-sidebar-status-heading strong {
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode .pos-sidebar .pos-brand h1 {
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode .pos-sidebar .pos-brand p {
+        color: var(--app-muted);
+    }
+
+    body.pos-page.dark-mode .pos-sidebar .pos-search-wrap .input-group,
+    body.pos-page.dark-mode .pos-sidebar .pos-search-wrap .input-group-text,
+    body.pos-page.dark-mode .pos-sidebar .pos-search-wrap .form-control {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode .pos-sidebar .pos-search-wrap .form-control::placeholder {
+        color: var(--app-muted);
+    }
+
+    body.pos-page.dark-mode .pos-sidebar .s-tab,
+    body.pos-page.dark-mode .pos-sidebar .cat-btn {
+        border-color: transparent;
+        background: transparent;
+        color: var(--app-text-soft);
+    }
+
+    body.pos-page.dark-mode .pos-sidebar .s-tab:hover,
+    body.pos-page.dark-mode .pos-sidebar .cat-btn:hover {
+        background: var(--app-surface-soft);
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode .pos-sidebar .s-tab.active,
+    body.pos-page.dark-mode .pos-sidebar .cat-btn.active {
+        border-color: var(--app-border);
+        background: linear-gradient(135deg, rgba(185, 113, 63, 0.22), rgba(185, 113, 63, 0.08));
+        color: var(--app-accent-strong);
+        box-shadow: inset 0 0 0 1px rgba(239, 177, 132, 0.1);
+    }
+
+    body.pos-page.dark-mode .pos-sidebar .cat-btn .cat-count {
+        background: rgba(255, 255, 255, 0.08);
+        color: var(--app-text-soft);
+    }
+
+    body.pos-page.dark-mode .pos-sidebar .cat-btn.active .cat-count {
+        background: rgba(213, 139, 88, 0.2);
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode .pos-menu-header h2,
+    body.pos-page.dark-mode .pos-cart-header h3,
+    body.pos-page.dark-mode .pos-cart .cart-item-info .item-name,
+    body.pos-page.dark-mode .pos-cart .cart-item-total,
+    body.pos-page.dark-mode .pos-cart-summary .summary-row.total {
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode .pos-menu-header .count,
+    body.pos-page.dark-mode .pos-clock,
+    body.pos-page.dark-mode .pos-cart .cart-item-info .item-price,
+    body.pos-page.dark-mode .pos-cart .cart-item .item-details,
+    body.pos-page.dark-mode .pos-cart-summary .summary-row {
+        color: var(--app-muted);
+    }
+
+    body.pos-page.dark-mode .pos-menu-header .count,
+    body.pos-page.dark-mode .pos-clock {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+    }
+
+    body.pos-page.dark-mode .pos-cart .cart-item {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+        box-shadow: none;
+    }
+
+    body.pos-page.dark-mode .pos-cart .cart-item-qty,
+    body.pos-page.dark-mode .pos-cart .cart-item .remove-btn,
+    body.pos-page.dark-mode .pos-cart .action-btn {
+        border-color: var(--app-border);
+        background: #30251d;
+        color: var(--app-text-soft);
+    }
+
+    body.pos-page.dark-mode .pos-cart .cart-item-qty .qty-btn {
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode .pos-cart-summary {
+        border-top-color: var(--app-border);
+    }
+
+    body.pos-page.dark-mode .pos-cart-summary .summary-row.total {
+        border-top-color: var(--app-border);
+    }
+
+    body.pos-page.dark-mode .pos-cart .pos-checkout-btn {
+        background: linear-gradient(135deg, #d58b58, #a95f35);
+        color: #fff8f1;
+    }
+
+    body.pos-page.dark-mode .modal-content {
+        border-color: var(--app-border) !important;
+        background-color: var(--app-surface) !important;
+        color: var(--app-text) !important;
+    }
+
+    body.pos-page.dark-mode .modal-header,
+    body.pos-page.dark-mode .modal-footer,
+    body.pos-page.dark-mode .modal-footer-bar,
+    body.pos-page.dark-mode .customize-header,
+    body.pos-page.dark-mode .customize-body,
+    body.pos-page.dark-mode .customize-content,
+    body.pos-page.dark-mode #paymentModal .modal-body,
+    body.pos-page.dark-mode #reviewModal .modal-body,
+    body.pos-page.dark-mode #viewModal .modal-body {
+        border-color: var(--app-border) !important;
+        background: var(--app-surface) !important;
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode .modal-title,
+    body.pos-page.dark-mode .customize-header .modal-title,
+    body.pos-page.dark-mode .customize-heading h2,
+    body.pos-page.dark-mode .customize-subtitle,
+    body.pos-page.dark-mode .modal-product-summary h3,
+    body.pos-page.dark-mode .modal-option .opt-label,
+    body.pos-page.dark-mode .view-label,
+    body.pos-page.dark-mode .view-value,
+    body.pos-page.dark-mode #paymentModal label,
+    body.pos-page.dark-mode #reviewModal label,
+    body.pos-page.dark-mode #reviewModal h3,
+    body.pos-page.dark-mode #reviewModal h4 {
+        color: var(--app-text) !important;
+    }
+
+    body.pos-page.dark-mode .modal-body p,
+    body.pos-page.dark-mode .customize-kicker,
+    body.pos-page.dark-mode .summary-info .base-price,
+    body.pos-page.dark-mode .opt-label,
+    body.pos-page.dark-mode .s-label,
+    body.pos-page.dark-mode .view-row,
+    body.pos-page.dark-mode .review-card-grid,
+    body.pos-page.dark-mode .review-card-footer {
+        color: var(--app-muted);
+    }
+
+    body.pos-page.dark-mode .modal-option,
+    body.pos-page.dark-mode .addon-card,
+    body.pos-page.dark-mode .order-summary-card,
+    body.pos-page.dark-mode .review-card,
+    body.pos-page.dark-mode .review-summary-card,
+    body.pos-page.dark-mode .review-section-card,
+    body.pos-page.dark-mode .pmt-option,
+    body.pos-page.dark-mode .pmt-cash-section,
+    body.pos-page.dark-mode .pmt-change-display,
+    body.pos-page.dark-mode .order-summary-card,
+    body.pos-page.dark-mode #reviewModal .card {
+        border-color: var(--app-border) !important;
+        background: var(--app-surface-soft) !important;
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode .seg-group label,
+    body.pos-page.dark-mode .addon-name,
+    body.pos-page.dark-mode .addon-quantity-control,
+    body.pos-page.dark-mode .os-row,
+    body.pos-page.dark-mode .review-card-name,
+    body.pos-page.dark-mode .rsc-header,
+    body.pos-page.dark-mode .rsc-row,
+    body.pos-page.dark-mode .cust-radio {
+        color: var(--app-text-soft);
+    }
+
+    body.pos-page.dark-mode .seg-group label,
+    body.pos-page.dark-mode .addon-card .addon-quantity-control,
+    body.pos-page.dark-mode .notes-area,
+    body.pos-page.dark-mode .review-input,
+    body.pos-page.dark-mode .review-select,
+    body.pos-page.dark-mode .pmt-cash-input,
+    body.pos-page.dark-mode #customerSearchInput {
+        border-color: var(--app-border) !important;
+        background: #30251d !important;
+        color: var(--app-text) !important;
+    }
+
+    body.pos-page.dark-mode .notes-area::placeholder,
+    body.pos-page.dark-mode .review-input::placeholder,
+    body.pos-page.dark-mode .pmt-cash-input::placeholder {
+        color: var(--app-muted);
+    }
+
+    body.pos-page.dark-mode .modal-btn-cancel,
+    body.pos-page.dark-mode .review-footer .modal-btn-cancel,
+    body.pos-page.dark-mode .payment-footer .modal-btn-cancel {
+        border-color: var(--app-border) !important;
+        background: #30251d !important;
+        color: var(--app-text) !important;
+    }
+
+    body.pos-page.dark-mode .modal-btn-primary,
+    body.pos-page.dark-mode .review-footer .modal-btn-primary,
+    body.pos-page.dark-mode .payment-footer .modal-btn-primary {
+        border-color: transparent !important;
+        background: linear-gradient(135deg, #d58b58, #a95f35) !important;
+        color: #fff8f1 !important;
+    }
+
+    body.pos-page.dark-mode .btn-close {
+        filter: invert(1) grayscale(1);
+    }
+
+    body.pos-page.dark-mode .success-title,
+    body.pos-page.dark-mode #successModal .s-value,
+    body.pos-page.dark-mode #successModal .s-label {
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode .success-divider,
+    body.pos-page.dark-mode #successModal .s-detail {
+        border-color: var(--app-border);
+    }
+
+    body.pos-page.dark-mode #mayaQrModal .maya-qr-body,
+    body.pos-page.dark-mode #mayaQrModal .maya-qr-status,
+    body.pos-page.dark-mode #mayaQrModal .maya-qr-link {
+        color: var(--app-text-soft);
+    }
+
+    body.pos-page.dark-mode .receipt-preview-wrap {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+    }
+
+    body.pos-page.dark-mode .receipt-preview-heading {
+        color: var(--app-text);
+    }
+
+    @media (min-width: 1201px) and (max-width: 1380px) {
+        body.pos-page .pos-sidebar {
+            flex-basis: 190px;
+        }
+
+        body.pos-page .pos-cart {
+            flex-basis: clamp(320px, 32vw, 410px);
+        }
+    }
+
+    @media (max-width: 1200px) {
+        body.pos-page .app-shell-main {
+            height: auto;
+            min-height: 100vh;
+            overflow: visible;
+        }
+
+        body.pos-page .app-content.dashboard-content.pos-content {
+            flex: 1 1 auto;
+            height: auto;
+            min-height: 0;
+            overflow: visible;
+            padding: 16px;
+        }
+
+        body.pos-page .pos-wrapper {
+            display: flex;
+            flex-direction: column;
+            height: auto;
+            min-height: 0;
+            max-height: none;
+            overflow: visible;
+        }
+
+        body.pos-page .pos-sidebar {
+            flex: 0 0 auto;
+            width: 100%;
+            max-width: none;
+            max-height: 330px;
+            overflow: auto;
+        }
+
+        body.pos-page .pos-menu {
+            flex: 0 0 auto;
+            width: 100%;
+            min-height: clamp(520px, 72vh, 760px);
+            max-height: none;
+            overflow: hidden;
+        }
+
+        body.pos-page .pos-cart {
+            flex: 0 0 auto;
+            width: 100%;
+            max-width: none;
+            height: min(62vh, 620px);
+            min-height: 360px;
+        }
+
+        body.pos-page .pos-cart-items {
+            flex: 1 1 auto;
+            overflow-y: auto;
+        }
+    }
+
+    @media (max-width: 640px) {
+        body.pos-page .app-content.dashboard-content.pos-content {
+            padding: 12px;
+        }
+
+        body.pos-page .pos-wrapper {
+            gap: 12px;
+        }
+
+        body.pos-page .pos-sidebar {
+            max-height: 300px;
+            border-radius: 18px;
+        }
+
+        body.pos-page .pos-menu,
+        body.pos-page .pos-cart {
+            border-radius: 18px;
+        }
+
+        body.pos-page .pos-menu {
+            min-height: max(500px, 70vh);
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        body.pos-page .pos-sidebar::before {
+            animation: none;
+        }
+    }
+
+    @media (min-width: 1201px) {
+        body.pos-page .app-shell {
+            height: 100vh;
+            height: 100dvh;
+            min-height: 0;
+            overflow: hidden;
+        }
+
+        body.pos-page .app-shell-main {
+            height: 100%;
+            min-height: 0;
+            overflow: hidden;
+        }
+
+        body.pos-page .app-topbar {
+            flex: 0 0 var(--app-topbar-height);
+        }
+
+        body.pos-page .app-content.dashboard-content.pos-content {
+            flex: 1 1 0;
+            height: 0;
+            min-height: 0;
+            overflow: hidden;
+        }
+
+        body.pos-page .pos-wrapper {
+            flex: 1 1 0;
+            height: auto;
+            min-height: 0;
+            max-height: none;
+        }
+
+        body.pos-page .pos-sidebar,
+        body.pos-page .pos-menu,
+        body.pos-page .pos-cart {
+            min-height: 0;
+        }
+
+        body.pos-page .pos-menu {
+            display: flex;
+            flex-direction: column;
+        }
+
+        body.pos-page #pos-pour-root {
+            display: flex;
+            flex: 1 1 0;
+            min-height: 0;
+            margin: 0;
+            padding: clamp(8px, 1.2vh, 14px);
+            overflow: hidden;
+        }
+
+        body.pos-page #pos-pour-root > .w-full {
+            display: flex;
+            flex: 1 1 0;
+            flex-direction: column;
+            gap: clamp(8px, 1.2vh, 14px);
+            min-height: 0;
+        }
+
+        body.pos-page #pos-pour-root > .w-full > .relative.grid {
+            flex: 1 1 0;
+            grid-template-rows: minmax(0, 1fr);
+            gap: clamp(10px, 2vh, 32px);
+            min-height: 0;
+            padding: clamp(12px, 4vh, 40px);
+            overflow: hidden;
+        }
+
+        body.pos-page #pos-pour-root [role="radiogroup"] {
+            height: 100%;
+            min-height: 0;
+            max-height: min(430px, 100%);
+            overflow-y: auto;
+            overscroll-behavior: contain;
+        }
+
+        body.pos-page #pos-pour-root > .w-full > .relative.grid > .relative {
+            width: auto;
+            height: 100%;
+            max-width: 100%;
+            max-height: 100%;
+            aspect-ratio: 9 / 10;
+            justify-self: center;
+        }
+
+        body.pos-page #pos-pour-root .pos-pour-actions {
+            flex: 0 0 auto;
+            margin: 0;
+        }
+
+        body.pos-page .pos-cart-items {
+            flex: 1 1 0;
+            min-height: 0;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+        }
+
+        body.pos-page .pos-cart-summary {
+            flex: 0 0 auto;
+        }
+    }
     </style>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
@@ -8393,6 +9300,7 @@ body.pos-page {
 <script>
 let cart = [];
 const availableDiscounts = <?php echo json_encode($posDiscounts, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+const posCustomers = <?php echo json_encode($posCustomers, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
 let discountState = { type: 'none', promoCode: '' };
 let currentCategory = 'all';
 
@@ -8897,6 +9805,24 @@ function findDiscountByCode(code) {
     return availableDiscounts.find(d => String(d.code).toUpperCase() === normalized) || null;
 }
 
+function findDiscountByCategory(category) {
+    return availableDiscounts.find(discount => discount.category === category) || null;
+}
+
+function getSelectedPosCustomer() {
+    const type = document.querySelector('input[name="custType"]:checked')?.value;
+    if (type !== 'registered') return null;
+    const input = document.getElementById('customerSearchInput');
+    const name = input ? input.value.trim().toLocaleLowerCase() : '';
+    if (!name) return null;
+    const matches = posCustomers.filter(customer => [
+        customer.name,
+        customer.email,
+        customer.phone,
+    ].some(value => String(value || '').trim().toLocaleLowerCase() === name));
+    return matches.length === 1 ? matches[0] : null;
+}
+
 function discountValueLabel(discount) {
     const value = parseFloat(discount.value) || 0;
     if (discount.type === 'percentage') {
@@ -8912,6 +9838,7 @@ function calculateDiscountPreview() {
         discountAmount: 0,
         grandTotal: subtotal,
         vat: roundMoney(subtotal - subtotal / 1.12),
+        taxExemptAmount: 0,
         label: 'None',
         message: '',
         selectionMode: 'none',
@@ -8923,6 +9850,7 @@ function calculateDiscountPreview() {
     }
 
     const isPromo = discountState.type === 'promo';
+    const category = isPromo ? '' : discountState.type;
     const code = isPromo ? String(discountState.promoCode || '').trim().toUpperCase() : String(discountState.type).toUpperCase();
     preview.selectionMode = isPromo ? 'promo' : 'category';
     preview.selectionCode = code;
@@ -8932,27 +9860,98 @@ function calculateDiscountPreview() {
         return preview;
     }
 
-    const discount = findDiscountByCode(code);
+    const discount = isPromo ? findDiscountByCode(code) : findDiscountByCategory(category);
     if (!discount) {
-        preview.message = 'That discount code is not currently active.';
+        preview.message = isPromo ? 'That discount code is not currently active.' : 'This discount category is not currently configured.';
+        return preview;
+    }
+
+    const isStatutory = ['senior', 'pwd'].includes(discount.category);
+    if (isStatutory && (
+        discount.tax_treatment !== 'statutory_vat_exempt'
+        || Number(discount.eligibility_rules_confirmed) !== 1
+        || discount.type !== 'percentage'
+        || Number(discount.value) !== 20
+        || !Array.isArray(discount.product_ids)
+        || discount.product_ids.length === 0
+    )) {
+        preview.message = 'This statutory discount is unavailable until an administrator confirms its rate, tax treatment, and eligible products.';
+        return preview;
+    }
+
+    if (discount.category !== 'promo') {
+        const selectedCustomer = getSelectedPosCustomer();
+        if (selectedCustomer) {
+            if (
+                selectedCustomer.discount_category !== discount.category
+                || selectedCustomer.discount_verification_status !== 'verified'
+                || !selectedCustomer.discount_verified_at
+                || (selectedCustomer.discount_expires_at && selectedCustomer.discount_expires_at < new Date().toISOString().slice(0, 10))
+            ) {
+                preview.message = 'The selected customer is not verified for this discount category.';
+                return preview;
+            }
+        } else {
+            const custType = document.querySelector('input[name="custType"]:checked')?.value;
+            const attestation = document.getElementById('walkinDiscountAttested');
+            if (custType === 'registered') {
+                preview.message = 'Choose an active registered customer to use registered eligibility.';
+                return preview;
+            }
+            if (!attestation?.checked) {
+                preview.message = 'Confirm the walk-in customer’s eligibility before applying this discount.';
+                return preview;
+            }
+        }
+    } else if (Number(discount.requires_verified_customer) === 1) {
+        const selectedCustomer = getSelectedPosCustomer();
+        if (
+            !selectedCustomer
+            || selectedCustomer.discount_verification_status !== 'verified'
+            || !selectedCustomer.discount_verified_at
+            || (selectedCustomer.discount_expires_at && selectedCustomer.discount_expires_at < new Date().toISOString().slice(0, 10))
+        ) {
+            preview.message = 'This promotion requires a registered customer with current, verified eligibility.';
+            return preview;
+        }
+    }
+
+    const eligibleProductIds = Array.isArray(discount.product_ids) ? discount.product_ids.map(Number) : [];
+    const eligibleSubtotal = roundMoney(cart.reduce((sum, item) => {
+        return eligibleProductIds.length === 0 || eligibleProductIds.includes(Number(item.id))
+            ? sum + item.price * item.qty
+            : sum;
+    }, 0));
+    if (eligibleSubtotal <= 0) {
+        preview.message = 'This discount does not apply to products in this order.';
         return preview;
     }
 
     const minimumPurchase = parseFloat(discount.minimum_purchase) || 0;
-    if (subtotal + 0.001 < minimumPurchase) {
+    if (eligibleSubtotal + 0.001 < minimumPurchase) {
         preview.message = 'Minimum purchase for ' + discount.name + ' is ' + formatMoney(minimumPurchase) + '.';
         return preview;
     }
 
     const rawValue = parseFloat(discount.value) || 0;
-    let amount = discount.type === 'percentage'
-        ? subtotal * (Math.min(rawValue, 100) / 100)
-        : rawValue;
+    let amount;
+    if (isStatutory) {
+        preview.taxExemptAmount = roundMoney(eligibleSubtotal / 1.12);
+        amount = preview.taxExemptAmount * 0.20;
+        preview.vat = roundMoney((subtotal - eligibleSubtotal) - ((subtotal - eligibleSubtotal) / 1.12));
+        preview.grandTotal = roundMoney(subtotal - (eligibleSubtotal - preview.taxExemptAmount));
+    } else {
+        amount = discount.type === 'percentage'
+            ? eligibleSubtotal * (Math.min(rawValue, 100) / 100)
+            : rawValue;
+    }
 
-    amount = roundMoney(Math.min(subtotal, Math.max(0, amount)));
+    amount = roundMoney(Math.min(eligibleSubtotal, Math.max(0, amount)));
     preview.discountAmount = amount;
-    preview.grandTotal = roundMoney(subtotal - amount);
-    preview.vat = roundMoney(preview.grandTotal - preview.grandTotal / 1.12);
+    preview.grandTotal = roundMoney(preview.grandTotal - amount);
+    if (!isStatutory) {
+        preview.vat = roundMoney(preview.grandTotal - preview.grandTotal / 1.12);
+    }
     preview.label = discount.name;
     preview.message = discount.name + ' applied: ' + discountValueLabel(discount) + '.';
     return preview;
@@ -8967,8 +9966,11 @@ function updateReviewTotals() {
 
     setText('reviewSubtotal', formatMoney(preview.subtotal));
     setText('reviewDiscountDisplay', formatMoney(preview.discountAmount));
+    setText('reviewTaxExempt', formatMoney(preview.taxExemptAmount));
     setText('reviewVat', formatMoney(preview.vat));
     setText('reviewGrandTotal', formatMoney(preview.grandTotal));
+    const taxExemptRow = document.getElementById('reviewTaxExemptRow');
+    if (taxExemptRow) taxExemptRow.style.display = preview.taxExemptAmount > 0 ? 'flex' : 'none';
 
     const discountType = document.getElementById('discountType');
     if (discountType) discountType.value = discountState.type;
@@ -8985,6 +9987,17 @@ function updateReviewTotals() {
         feedback.className = 'discount-feedback' + (preview.discountAmount > 0 ? ' success' : preview.message ? ' error' : '');
     }
 
+    const attestationRow = document.getElementById('walkinDiscountAttestationRow');
+    const customerType = document.querySelector('input[name="custType"]:checked')?.value;
+    if (attestationRow) {
+        attestationRow.style.display = discountState.type !== 'none'
+            && discountState.type !== 'promo'
+            && customerType !== 'registered'
+            ? 'flex'
+            : 'none';
+    }
+
+    updateCustomerEligibilityMessage();
     return preview;
 }
 
@@ -8998,8 +10011,27 @@ function renderReviewBody() {
     });
 
     const activeCodes = availableDiscounts.length
-        ? 'Active codes: ' + availableDiscounts.map(d => String(d.code).toUpperCase()).join(', ')
+        ? 'Configured discounts: ' + availableDiscounts.map(d => String(d.code).toUpperCase()).join(', ')
         : 'No discount codes are currently active.';
+
+    const categoryLabels = {
+        senior: 'Senior Citizen',
+        pwd: 'PWD',
+        student: 'Student',
+        employee: 'Employee',
+    };
+    const categoryOptions = Object.keys(categoryLabels).map(category => {
+        const rule = availableDiscounts.find(discount => discount.category === category);
+        const statutoryReady = rule
+            && rule.tax_treatment === 'statutory_vat_exempt'
+            && Number(rule.eligibility_rules_confirmed) === 1
+            && rule.type === 'percentage'
+            && Number(rule.value) === 20
+            && Array.isArray(rule.product_ids)
+            && rule.product_ids.length > 0;
+        const disabled = !rule || (['senior', 'pwd'].includes(category) && !statutoryReady);
+        return `<option value="${category}"${disabled ? ' disabled' : ''}>${categoryLabels[category]}${disabled ? ' — Not configured' : ''}</option>`;
+    }).join('');
 
     return `
         <div class="review-layout">
@@ -9016,6 +10048,7 @@ function renderReviewBody() {
                         <div class="rsc-header">Order Summary</div>
                         <div class="rsc-row"><span>Subtotal</span><span id="reviewSubtotal">₱0.00</span></div>
                         <div class="rsc-row"><span>Discount</span><span id="reviewDiscountDisplay">₱0.00</span></div>
+                        <div class="rsc-row" id="reviewTaxExemptRow" style="display:none;"><span>VAT-exempt sales</span><span id="reviewTaxExempt">₱0.00</span></div>
                         <div class="rsc-row"><span>VAT</span><span id="reviewVat">₱0.00</span></div>
                         <div class="rsc-row rsc-grand-total"><span>Grand Total</span><span id="reviewGrandTotal">₱0.00</span></div>
                     </div>
@@ -9026,10 +10059,7 @@ function renderReviewBody() {
                         <div class="rsc-header">Discount</div>
                         <select class="review-select" id="discountType" onchange="onDiscountTypeChange()">
                             <option value="none">None</option>
-                            <option value="senior">Senior Citizen</option>
-                            <option value="pwd">PWD</option>
-                            <option value="student">Student</option>
-                            <option value="employee">Employee</option>
+                            ${categoryOptions}
                             <option value="promo">Promo Code</option>
                         </select>
                         <div class="promo-row" id="promoCodeRow" style="display:none;">
@@ -9037,6 +10067,10 @@ function renderReviewBody() {
                             <button class="review-apply-btn" onclick="applyPromoCode()">Apply</button>
                         </div>
                         <div class="discount-feedback" id="discountFeedback"></div>
+                        <label class="walkin-discount-attestation" id="walkinDiscountAttestationRow" style="display:none;">
+                            <input type="checkbox" id="walkinDiscountAttested" onchange="updateReviewTotals()">
+                            I verified the walk-in customer’s eligibility document.
+                        </label>
                         <div class="discount-hint">${activeCodes}</div>
                     </div>
                 </div>
@@ -9049,8 +10083,20 @@ function renderReviewBody() {
                             <label class="cust-radio"><input type="radio" name="custType" value="registered" onchange="onCustTypeChange()"> Registered Customer</label>
                         </div>
                         <div class="promo-row" id="customerSearchRow" style="display:none;">
-                            <input type="text" class="review-input" id="customerSearchInput" placeholder="Search by name, email, or phone">
+                            <input type="text" class="review-input" id="customerSearchInput" list="posCustomerOptions" placeholder="Search by name, email, or phone" oninput="updateCustomerEligibilityMessage(); updateReviewTotals();">
+                            <datalist id="posCustomerOptions">
+                                <?php foreach ($posCustomers as $posCustomer): ?>
+                                    <option value="<?= htmlspecialchars($posCustomer['name'], ENT_QUOTES) ?>" label="<?= htmlspecialchars($posCustomer['name'] . ' · Name', ENT_QUOTES) ?>"></option>
+                                    <?php if (!empty($posCustomer['email'])): ?>
+                                        <option value="<?= htmlspecialchars($posCustomer['email'], ENT_QUOTES) ?>" label="<?= htmlspecialchars($posCustomer['name'] . ' · Email', ENT_QUOTES) ?>"></option>
+                                    <?php endif; ?>
+                                    <?php if (!empty($posCustomer['phone'])): ?>
+                                        <option value="<?= htmlspecialchars($posCustomer['phone'], ENT_QUOTES) ?>" label="<?= htmlspecialchars($posCustomer['name'] . ' · Phone', ENT_QUOTES) ?>"></option>
+                                    <?php endif; ?>
+                                <?php endforeach; ?>
+                            </datalist>
                         </div>
+                        <div class="discount-feedback" id="customerEligibilityMessage"></div>
                     </div>
                 </div>
             </aside>
@@ -9087,6 +10133,52 @@ function applyPromoCode() {
 function onCustTypeChange() {
     const val = document.querySelector('input[name="custType"]:checked').value;
     document.getElementById('customerSearchRow').style.display = val === 'registered' ? 'flex' : 'none';
+    const attestation = document.getElementById('walkinDiscountAttested');
+    if (attestation && val === 'registered') attestation.checked = false;
+    updateCustomerEligibilityMessage();
+    updateReviewTotals();
+}
+
+function updateCustomerEligibilityMessage() {
+    const message = document.getElementById('customerEligibilityMessage');
+    if (!message) return;
+    const type = document.querySelector('input[name="custType"]:checked')?.value;
+    if (type !== 'registered') {
+        message.textContent = '';
+        message.className = 'discount-feedback';
+        return;
+    }
+    const input = document.getElementById('customerSearchInput');
+    const customer = getSelectedPosCustomer();
+    if (!input || input.value.trim() === '') {
+        message.textContent = 'Select an active registered customer to use saved eligibility.';
+        message.className = 'discount-feedback error';
+        return;
+    }
+    if (!customer) {
+        message.textContent = 'Choose a customer from the suggestions to verify their discount eligibility.';
+        message.className = 'discount-feedback error';
+        return;
+    }
+    const categoryNames = {
+        regular: 'Regular Customer',
+        senior: 'Senior Citizen',
+        pwd: 'PWD',
+        student: 'Student',
+        employee: 'Employee',
+    };
+    const statusNames = {
+        verified: 'Verified',
+        pending: 'Pending',
+        not_verified: 'Not Verified',
+    };
+    const isEligibleNow = customer.discount_verification_status === 'verified'
+        && !!customer.discount_verified_at
+        && (!customer.discount_expires_at || customer.discount_expires_at >= new Date().toISOString().slice(0, 10));
+    message.textContent = (categoryNames[customer.discount_category] || 'Regular Customer')
+        + ' · ' + (statusNames[customer.discount_verification_status] || 'Not Verified')
+        + (customer.discount_expires_at ? ' · Expires ' + customer.discount_expires_at : '');
+    message.className = 'discount-feedback' + (isEligibleNow ? ' success' : ' error');
 }
 
 document.getElementById('reviewProceedBtn').addEventListener('click', function() {
@@ -9098,11 +10190,14 @@ document.getElementById('reviewProceedBtn').addEventListener('click', function()
     }
     const subtotal = readVal('reviewSubtotal');
     const discount = readVal('reviewDiscountDisplay');
+    const taxExempt = readVal('reviewTaxExempt');
     const tax = readVal('reviewVat');
     const grandTotal = readVal('reviewGrandTotal');
 
     document.getElementById('pmtSubtotal').textContent = '₱' + subtotal.toFixed(2);
     document.getElementById('pmtDiscount').textContent = '₱' + discount.toFixed(2);
+    document.getElementById('pmtTaxExempt').textContent = '₱' + taxExempt.toFixed(2);
+    document.getElementById('pmtTaxExemptRow').style.display = taxExempt > 0 ? 'flex' : 'none';
     document.getElementById('pmtTax').textContent = '₱' + tax.toFixed(2);
     document.getElementById('pmtGrandTotal').textContent = '₱' + grandTotal.toFixed(2);
     document.getElementById('pmtGrandTotalDisplay').textContent = '₱' + grandTotal.toFixed(2);
@@ -9279,8 +10374,15 @@ document.getElementById('processPaymentBtn').addEventListener('click', function(
     const changeDue = parseFloat(document.getElementById('changeDisplay').textContent.replace(/[₱,]/g, '')) || 0;
     const custType = document.querySelector('input[name="custType"]:checked');
     const customerSearchInput = document.getElementById('customerSearchInput');
-    const customerName = (custType && custType.value === 'registered' && customerSearchInput && customerSearchInput.value.trim())
-        ? customerSearchInput.value.trim() : 'Walk-in Customer';
+    const selectedCustomer = getSelectedPosCustomer();
+    if (custType && custType.value === 'registered' && !selectedCustomer) {
+        alert('Select an active registered customer from the suggestions, or choose Walk-in Customer.');
+        btn.disabled = false;
+        btn.innerHTML = '<i class="bi bi-check2-circle me-2"></i>Complete Payment';
+        return;
+    }
+    const customerName = (custType && custType.value === 'registered' && selectedCustomer)
+        ? selectedCustomer.name : 'Walk-in Customer';
 
     const now = new Date();
     const dateStr = now.toLocaleDateString('en-PH', { year:'numeric', month:'long', day:'numeric' }) + ' ' + now.toLocaleTimeString('en-PH', { hour:'2-digit', minute:'2-digit' });
@@ -9305,6 +10407,8 @@ document.getElementById('processPaymentBtn').addEventListener('click', function(
         body: JSON.stringify({
             items: items,
             customer_name: customerName,
+            customer_id: selectedCustomer ? selectedCustomer.customer_id : null,
+            walkin_discount_attested: !!document.getElementById('walkinDiscountAttested')?.checked,
             payment_method: pmtMethod ? pmtMethod.value : 'cash',
             maya_payment_type: document.querySelector('input[name="mayaPaymentType"]:checked')?.value || 'qrph',
             cash_received: cashReceived || null,
@@ -9949,4 +11053,4 @@ window.addEventListener('load', function () {
 });
 </script>
 
-<?php require_once __DIR__ . '/../../includes/footer.php'; ?>
+<?php require_once __DIR__ . '/../../includes/app_layout_end.php'; ?>

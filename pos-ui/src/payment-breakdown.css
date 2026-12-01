@@ -1,0 +1,128 @@
+@tailwind utilities;
+
+:root {
+  --background: 36 50% 96%;
+  --foreground: 20 30% 19%;
+  --card: 40 100% 99%;
+  --card-foreground: 20 30% 19%;
+  --popover: 40 100% 99%;
+  --popover-foreground: 20 30% 19%;
+  --primary: 22 52% 55%;
+  --primary-foreground: 36 100% 98%;
+  --secondary: 30 47% 91%;
+  --secondary-foreground: 15 25% 29%;
+  --muted: 33 50% 93%;
+  --muted-foreground: 30 16% 46%;
+  --accent: 27 70% 91%;
+  --accent-foreground: 15 25% 29%;
+  --destructive: 4 51% 61%;
+  --destructive-foreground: 36 100% 98%;
+  --border: 32 28% 87%;
+  --input: 32 28% 87%;
+  --ring: 22 52% 55%;
+  --chart-1: 18 50% 66%;
+  --chart-2: 153 26% 66%;
+  --chart-3: 39 71% 70%;
+  --chart-4: 257 38% 72%;
+  --chart-5: 355 54% 76%;
+}
+
+body.dark-mode,
+.dark {
+  --background: 24 26% 12%;
+  --foreground: 34 52% 90%;
+  --card: 22 25% 13%;
+  --card-foreground: 34 52% 90%;
+  --popover: 22 25% 13%;
+  --popover-foreground: 34 52% 90%;
+  --primary: 22 68% 70%;
+  --primary-foreground: 20 35% 12%;
+  --secondary: 22 28% 18%;
+  --secondary-foreground: 34 52% 90%;
+  --muted: 23 25% 16%;
+  --muted-foreground: 32 24% 72%;
+  --accent: 24 28% 20%;
+  --accent-foreground: 34 52% 90%;
+  --destructive: 4 51% 61%;
+  --destructive-foreground: 20 35% 12%;
+  --border: 26 25% 23%;
+  --input: 26 25% 23%;
+  --ring: 22 68% 70%;
+}
+
+.payment-breakdown-root {
+  font-family: "Poppins", sans-serif;
+  color: hsl(var(--foreground));
+}
+
+.payment-breakdown-root *,
+.payment-breakdown-root *::before,
+.payment-breakdown-root *::after {
+  box-sizing: border-box;
+}
+
+.payment-breakdown-root .recharts-wrapper {
+  margin-inline: auto;
+}
+
+.payment-breakdown-root .recharts-surface {
+  overflow: visible;
+}
+
+.payment-breakdown-root .recharts-pie-sector {
+  filter: drop-shadow(0 7px 10px rgba(105, 70, 45, 0.12));
+  transition: opacity 0.2s ease;
+}
+
+.payment-breakdown-root .recharts-pie-sector:hover {
+  opacity: 0.9;
+}
+
+.payment-breakdown-root .recharts-tooltip-wrapper {
+  outline: none;
+}
+
+body.dark-mode .payment-breakdown-root .recharts-pie-sector {
+  filter: drop-shadow(0 8px 12px rgba(0, 0, 0, 0.28));
+}
+
+.payment-breakdown-root .pb-layout {
+  margin-top: 4px;
+}
+
+.payment-breakdown-root .pb-payment-row {
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+body.dark-mode .payment-breakdown-root .pb-payment-row {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+body.dark-mode .payment-breakdown-root .pb-top-badge {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+body.dark-mode .payment-breakdown-root .pb-payment-dot {
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.08);
+}
+
+@media (min-width: 1500px) {
+  .payment-breakdown-root .pb-layout {
+    display: grid;
+    grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+    align-items: center;
+    gap: 22px;
+    margin-top: 8px;
+  }
+
+  .payment-breakdown-root .pb-chart-wrap {
+    max-width: 340px;
+    margin-inline: 0;
+  }
+
+  .payment-breakdown-root .pb-legend {
+    margin-top: 0;
+  }
+}

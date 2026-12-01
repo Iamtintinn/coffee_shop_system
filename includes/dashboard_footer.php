@@ -1,4 +1,1 @@
-        </main>
-    </div>
-</div>
-<?php require_once __DIR__ . '/footer.php'; ?>
+<?php require_once __DIR__ . '/app_layout_end.php'; ?>
