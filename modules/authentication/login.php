@@ -83,6 +83,7 @@ require_once __DIR__ . '/../../includes/header.php';
                         </span>
                         <span><?= htmlspecialchars($error) ?></span>
                     </div>
+                    
                 <?php endif; ?>
 
                 <form method="POST" action="" id="loginForm" novalidate>

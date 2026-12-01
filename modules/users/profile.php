@@ -55,7 +55,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect(BASE_URL . '/modules/users/profile.php');
     }
 
-    if ($action === 'update_profile') {
+    if ($action === 'update_username') {
+        $username = trim((string) ($_POST['username'] ?? ''));
+        $errors = [];
+        if ($username === '') {
+            $errors[] = 'Username is required.';
+        } elseif (strlen($username) > 50) {
+            $errors[] = 'Username must not exceed 50 characters.';
+        } elseif (!preg_match('/^[A-Za-z0-9._-]+$/', $username)) {
+            $errors[] = 'Username may only contain letters, numbers, dots, underscores, and hyphens.';
+        } else {
+            $stmt = $pdo->prepare('SELECT user_id FROM users WHERE username = ? AND user_id <> ? LIMIT 1');
+            $stmt->execute([$username, $userId]);
+            if ($stmt->fetch()) {
+                $errors[] = 'A user with this username already exists.';
+            }
+        }
+
+        if (empty($errors)) {
+            $stmt = $pdo->prepare('UPDATE users SET username = ? WHERE user_id = ?');
+            $stmt->execute([$username, $userId]);
+            $_SESSION['username'] = $username;
+            logActivity($pdo, $userId, 'profile_update', 'Username updated.');
+            setProfileNotice('Your username was updated successfully.');
+        } else {
+            setProfileNotice(implode(' ', $errors), 'error');
+        }
+        redirect(BASE_URL . '/modules/users/profile.php');
+    } elseif ($action === 'update_profile') {
         $firstName = trim((string) ($_POST['first_name'] ?? ''));
         $middleName = trim((string) ($_POST['middle_name'] ?? ''));
         $lastName = trim((string) ($_POST['last_name'] ?? ''));
@@ -214,6 +241,23 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                 <strong><?= $createdAt ? htmlspecialchars($createdAt->format('M j, Y')) : 'Not provided' ?></strong>
             </div>
         </div>
+    </section>
+
+    <section class="card account-username-editor">
+        <details>
+            <summary>Edit your username</summary>
+            <form method="post" class="account-username-form">
+                <?= profileCsrfField() ?>
+                <input type="hidden" name="action" value="update_username">
+                <label>
+                    <span>Username</span>
+                    <input type="text" name="username" maxlength="50" pattern="[A-Za-z0-9._-]+" value="<?= htmlspecialchars((string) ($user['username'] ?? ''), ENT_QUOTES, 'UTF-8') ?>" required>
+                </label>
+                <div class="account-username-form-actions">
+                    <button type="submit" class="btn btn-primary">Save Username</button>
+                </div>
+            </form>
+        </details>
     </section>
 
     <section class="account-summary-grid" aria-label="Account summary">

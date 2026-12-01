@@ -20,7 +20,7 @@ $appSectionLabels = [
 ];
 $appSectionLabel = $appSectionLabels[$appCurrentDir] ?? 'Workspace';
 
-$topbarDisplayName = $_SESSION['full_name'] ?? $_SESSION['username'] ?? 'User';
+$topbarDisplayName = $_SESSION['username'] ?? 'User';
 $topbarRole = ucfirst((string) ($_SESSION['role'] ?? 'staff'));
 $topbarInitial = strtoupper(substr((string) $topbarDisplayName, 0, 1));
 $topbarProfileImage = !empty($_SESSION['profile_image']) ? BASE_URL . '/' . ltrim((string) $_SESSION['profile_image'], '/') : '';

@@ -4795,6 +4795,68 @@ body.sidebar-collapsed .sidebar-link.active::after { left: 0; }
     gap: 18px;
 }
 
+.account-username-editor {
+    margin: -6px 0 0;
+    padding: 0;
+    border-color: var(--border-light);
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-sm);
+}
+
+.account-username-editor details > summary {
+    padding: 15px 20px;
+    color: #397044;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 700;
+    list-style-position: inside;
+}
+
+.account-username-editor details[open] > summary {
+    border-bottom: 1px solid var(--border-light);
+}
+
+.account-username-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    padding: 18px 20px 20px;
+}
+
+.account-username-form label {
+    display: grid;
+    min-width: 0;
+    gap: 7px;
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.account-username-form input {
+    width: 100%;
+    min-width: 0;
+    min-height: 42px;
+    padding: 9px 12px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+    background: var(--bg-warm);
+    color: var(--coffee-dark);
+    font: inherit;
+    font-size: 13px;
+}
+
+.account-username-form input:focus {
+    border-color: #54865b;
+    outline: 2px solid rgba(84, 134, 91, 0.18);
+}
+
+.account-username-form-actions {
+    display: flex;
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+}
+
 .account-profile-badges {
     display: flex;
     flex-wrap: wrap;
@@ -5104,6 +5166,16 @@ body.dark-mode .account-profile-hero {
         linear-gradient(110deg, var(--bg-card), #2b221c);
 }
 
+body.dark-mode .account-username-editor details > summary {
+    color: #9dc489;
+}
+
+body.dark-mode .account-username-form input {
+    border-color: var(--border-med);
+    background: #2b221c;
+    color: var(--text-primary);
+}
+
 body.dark-mode .account-eyebrow {
     color: #9dc489;
 }
@@ -5138,6 +5210,14 @@ body.dark-mode .account-activity-summary > div {
 }
 
 @media (max-width: 760px) {
+    .account-username-form {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .account-username-form-actions {
+        grid-column: auto;
+    }
+
     .account-profile-hero {
         align-items: flex-start;
         flex-direction: column;

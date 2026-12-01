@@ -20,7 +20,7 @@ $isUsers = $appCurrentDir === 'users' && $appCurrentPage !== 'profile.php';
 $isProfile = $appCurrentPage === 'profile.php';
 $isSettings = in_array($appCurrentPage, ['settings.php', 'backup.php', 'activity_logs.php'], true);
 
-$navDisplayName = $_SESSION['full_name'] ?? $_SESSION['username'] ?? 'User';
+$navDisplayName = $_SESSION['username'] ?? 'User';
 $navRole = $_SESSION['role'] ?? 'staff';
 $navInitial = strtoupper(substr((string) $navDisplayName, 0, 1));
 $navProfileImage = !empty($_SESSION['profile_image']) ? BASE_URL . '/' . ltrim((string) $_SESSION['profile_image'], '/') : '';
