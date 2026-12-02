@@ -4,6 +4,11 @@ require_once __DIR__ . '/../config/constants.php';
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/customer_menu.php';
 
+header('X-Robots-Tag: noindex, nofollow');
+header('Cache-Control: no-store, private');
+
+qrAccessRequire('Your menu session has expired. Please scan the official Brew & Bean QR code to view your order.');
+
 $order = null;
 $items = [];
 $confirmationOrderId = filter_var($_SESSION['customer_order_confirmation_id'] ?? null, FILTER_VALIDATE_INT);
@@ -79,6 +84,7 @@ $cssVersion = @filemtime(__DIR__ . '/../assets/css/customer-order.css') ?: '1';
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#2f1d13">
+    <meta name="robots" content="noindex, nofollow">
     <title><?= htmlspecialchars(APP_NAME, ENT_QUOTES, 'UTF-8') ?> | Order confirmation</title>
 <?php require __DIR__ . '/../includes/favicon.php'; ?>
     <link rel="preconnect" href="https://fonts.googleapis.com">

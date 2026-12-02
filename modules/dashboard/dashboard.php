@@ -7,6 +7,15 @@ require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/auth.php';
 requireLogin();
 
+$activeRole = currentRole();
+if ($activeRole === 'cook' || $activeRole === 'cashier') {
+    $page_title = $activeRole === 'cook' ? 'Cook Dashboard' : 'Cashier Dashboard';
+    require_once __DIR__ . '/../../includes/dashboard_header.php';
+    require __DIR__ . '/' . ($activeRole === 'cook' ? 'cook_dashboard.php' : 'cashier_dashboard.php');
+    require_once __DIR__ . '/../../includes/dashboard_footer.php';
+    exit;
+}
+
 $today = date('Y-m-d');
 $yesterday = date('Y-m-d', strtotime('-1 day'));
 $hourNow = (int) date('G');

@@ -6,6 +6,11 @@ require_once __DIR__ . '/../config/maya.php';
 require_once __DIR__ . '/../includes/customer_menu.php';
 require_once __DIR__ . '/../includes/order_queue.php';
 
+header('X-Robots-Tag: noindex, nofollow');
+header('Cache-Control: no-store, private');
+
+qrAccessRequire('Your checkout session has expired. Please scan the official Brew & Bean QR code to start a new order.');
+
 if (empty($_SESSION['customer_order_csrf']) || !is_string($_SESSION['customer_order_csrf'])) {
     $_SESSION['customer_order_csrf'] = bin2hex(random_bytes(32));
 }
@@ -458,6 +463,7 @@ $csrfToken = (string) $_SESSION['customer_order_csrf'];
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#2f1d13">
+    <meta name="robots" content="noindex, nofollow">
     <title><?= htmlspecialchars(APP_NAME, ENT_QUOTES, 'UTF-8') ?> | Checkout</title>
 <?php require __DIR__ . '/../includes/favicon.php'; ?>
     <link rel="preconnect" href="https://fonts.googleapis.com">

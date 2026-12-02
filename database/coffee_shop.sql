@@ -25,7 +25,7 @@ CREATE TABLE users (
     first_name VARCHAR(50)     DEFAULT NULL,
     middle_name VARCHAR(50)    DEFAULT NULL,
     last_name  VARCHAR(50)     DEFAULT NULL,
-    role       ENUM('admin', 'manager', 'cashier') NOT NULL DEFAULT 'cashier',
+    role       ENUM('admin', 'manager', 'cashier', 'cook') NOT NULL DEFAULT 'cashier',
     address    TEXT            DEFAULT NULL,
     phone      VARCHAR(20)     DEFAULT NULL,
     age        INT             DEFAULT NULL,

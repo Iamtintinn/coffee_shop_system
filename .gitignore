@@ -1,3 +1,4 @@
 .env
 .env.*
 !.env.example
+config/qr_secret.key

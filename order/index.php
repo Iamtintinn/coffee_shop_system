@@ -5,6 +5,20 @@ require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/customer_menu.php';
 
+header('X-Robots-Tag: noindex, nofollow');
+header('Cache-Control: no-store, private');
+
+$qrToken = isset($_GET['t']) && is_string($_GET['t']) ? $_GET['t'] : '';
+if ($qrToken !== '') {
+    $qrPayload = qrAccessValidateToken($qrToken);
+    if ($qrPayload === null) {
+        qrAccessDeny('This menu link is invalid or has expired. Please scan the official Brew & Bean QR code to continue.');
+    }
+    qrAccessGrantSession($qrPayload);
+} elseif (!qrAccessSessionValid()) {
+    qrAccessDeny('Please scan the official Brew & Bean QR code at the café to open the menu.');
+}
+
 $csrfToken = $_SESSION['customer_order_csrf'] ?? '';
 if (!is_string($csrfToken) || strlen($csrfToken) !== 64) {
     $csrfToken = bin2hex(random_bytes(32));
@@ -37,7 +51,7 @@ foreach ($products as $product) {
     $categoryCounts[$category] = ($categoryCounts[$category] ?? 0) + 1;
 }
 
-$menuUrl = customerMenuUrl();
+$menuUrl = customerMenuBaseUrl();
 $customizationCatalog = customerMenuCustomizationCatalog();
 $availableProductCount = count(array_filter($products, static fn(array $product): bool => $product['status'] === 'available'));
 $categoryCount = count($categoryCounts);
@@ -51,6 +65,7 @@ $jsVersion = @filemtime(__DIR__ . '/../assets/js/customer-menu.js') ?: '1';
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#2f1d13">
+    <meta name="robots" content="noindex, nofollow">
     <meta name="description" content="Browse the Brew & Bean coffee menu. Explore our handcrafted drinks, milk tea, pastries, and desserts.">
     <title><?= htmlspecialchars(APP_NAME, ENT_QUOTES, 'UTF-8') ?> | Digital Menu</title>
 <?php require __DIR__ . '/../includes/favicon.php'; ?>

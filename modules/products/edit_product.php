@@ -4,6 +4,7 @@ require_once __DIR__ . '/../../config/constants.php';
 require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/auth.php';
 requireLogin();
+requireModuleAccess('products');
 
 $productId = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT) ?: 0;
 if ($productId <= 0) {

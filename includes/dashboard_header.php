@@ -3,6 +3,10 @@ require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/user_preferences.php';
 requireLogin();
+$appModuleKey = appModuleFromScript($_SERVER['PHP_SELF'] ?? '');
+if ($appModuleKey !== null) {
+    requireModuleAccess($appModuleKey);
+}
 $appPageFile = basename($_SERVER['PHP_SELF'] ?? '');
 if (!isset($page_title) || trim((string) $page_title) === '') {
     $page_title = ucwords(str_replace(['_', '-'], ' ', pathinfo($appPageFile, PATHINFO_FILENAME)));

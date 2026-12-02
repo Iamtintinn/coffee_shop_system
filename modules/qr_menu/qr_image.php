@@ -6,6 +6,7 @@ require_once __DIR__ . '/../../includes/customer_menu.php';
 require_once __DIR__ . '/../../vendor/php-qrcode/qrcode.php';
 
 requireLogin();
+requireModuleAccess('qr_menu');
 
 $menuUrl = customerMenuUrl();
 $qrCode = new QRCode($menuUrl, [

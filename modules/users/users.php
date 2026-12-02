@@ -348,29 +348,30 @@ if ($requestMethod === 'POST' && $action === 'toggle_user_status') {
     redirect(BASE_URL . '/modules/users/users.php');
 }
 
-function generateTemporaryPassword(int $length = 14): string
+function generateTemporaryPassword(?string $fullName, string $username = ''): string
 {
-    $length = max(12, min(16, $length));
-    $sets = [
-        'ABCDEFGHJKLMNPQRSTUVWXYZ',
-        'abcdefghijkmnopqrstuvwxyz',
-        '23456789',
-        '@#$!%*?&',
-    ];
-    $all = implode('', $sets);
-    $password = '';
-    foreach ($sets as $set) {
-        $password .= $set[random_int(0, strlen($set) - 1)];
+    $source = trim((string) $fullName);
+    if ($source === '') {
+        $source = trim($username);
     }
-    for ($i = strlen($password); $i < $length; $i++) {
-        $password .= $all[random_int(0, strlen($all) - 1)];
+
+    $lastName = '';
+    if ($source !== '') {
+        $parts = preg_split('/\s+/', $source);
+        $lastName = (string) end($parts);
     }
-    $chars = str_split($password);
-    for ($i = count($chars) - 1; $i > 0; $i--) {
-        $j = random_int(0, $i);
-        [$chars[$i], $chars[$j]] = [$chars[$j], $chars[$i]];
+    $lastName = preg_replace('/[^A-Za-z]/', '', $lastName);
+
+    $first = strtoupper(substr($lastName, 0, 1));
+    $second = strtolower(substr($lastName, 1, 1));
+    if ($first === '') {
+        $first = 'X';
     }
-    return implode('', $chars);
+    if ($second === '') {
+        $second = 'x';
+    }
+
+    return '#' . $first . $second . date('Y');
 }
 
 if ($requestMethod === 'POST' && in_array($action, ['add_user', 'update_user'], true)) {
@@ -421,7 +422,7 @@ if ($requestMethod === 'POST' && in_array($action, ['add_user', 'update_user'], 
                 $stmt->execute($params);
                 setUserNotice('User updated successfully.');
             } else {
-                $generatedPassword = generateTemporaryPassword(14);
+                $generatedPassword = generateTemporaryPassword($fullName, $form['username']);
                 $stmt = $pdo->prepare('INSERT INTO users (username, email, password, full_name, role, status, must_change_password) VALUES (?, ?, ?, ?, ?, ?, 1)');
                 $stmt->execute([
                     $form['username'],

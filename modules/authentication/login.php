@@ -137,9 +137,6 @@ require_once __DIR__ . '/../../includes/header.php';
                     </button>
                 </form>
 
-                <p class="login-signup">
-                    Don't have an account? <a href="<?= BASE_URL ?>/modules/authentication/register.php">Create an account</a>
-                </p>
                 <p class="login-copyright">&copy; <?= date('Y') ?> <?= APP_NAME ?></p>
             </div>
         </div>

@@ -26,6 +26,26 @@ $navRole = $_SESSION['role'] ?? 'staff';
 $navInitial = strtoupper(substr((string) $navDisplayName, 0, 1));
 $navProfileImage = !empty($_SESSION['profile_image']) ? BASE_URL . '/' . ltrim((string) $_SESSION['profile_image'], '/') : '';
 
+$navCan = static function (string $module): bool {
+    return function_exists('userCanAccessModule') ? userCanAccessModule($module) : true;
+};
+$canDashboard = $navCan('dashboard');
+$canPos = $navCan('pos');
+$canKitchen = $navCan('kitchen');
+$canProducts = $navCan('products');
+$canInventory = $navCan('inventory');
+$canOrders = $navCan('orders');
+$canCustomers = $navCan('customers');
+$canDiscounts = $navCan('discounts');
+$canReports = $navCan('reports');
+$canUsers = $navCan('users');
+$canProfile = $navCan('profile');
+$canQrMenu = $navCan('qr_menu');
+$canSettings = $navCan('settings');
+$showOperations = $canInventory || $canOrders || $canCustomers || $canDiscounts;
+$showReports = $canReports;
+$showAdmin = $canUsers || $canProfile || $canQrMenu || $canSettings;
+
 $navLinkClass = static function (bool $active): string {
     return 'app-nav-link' . ($active ? ' active' : '');
 };
@@ -47,26 +67,36 @@ $navLinkClass = static function (bool $active): string {
     <nav class="app-nav" aria-label="Primary">
         <div class="app-nav-group">
             <span class="app-nav-label">Main menu</span>
+            <?php if ($canDashboard): ?>
             <a href="<?= BASE_URL ?>/modules/dashboard/dashboard.php" class="<?= $navLinkClass($isDashboard) ?>" <?= $isDashboard ? 'aria-current="page"' : '' ?>>
                 <?= app_icon('dashboard') ?>
                 <span class="app-nav-text">Dashboard</span>
             </a>
+            <?php endif; ?>
+            <?php if ($canPos): ?>
             <a href="<?= BASE_URL ?>/modules/pos/pos.php" class="<?= $navLinkClass($isPos) ?>" <?= $isPos ? 'aria-current="page"' : '' ?>>
                 <?= app_icon('pos') ?>
                 <span class="app-nav-text">POS</span>
             </a>
+            <?php endif; ?>
+            <?php if ($canKitchen): ?>
             <a href="<?= BASE_URL ?>/modules/pos/kitchen_queue.php" class="<?= $navLinkClass($isKitchen) ?>" <?= $isKitchen ? 'aria-current="page"' : '' ?>>
                 <?= app_icon('kitchen') ?>
                 <span class="app-nav-text">Kitchen Queue</span>
             </a>
+            <?php endif; ?>
+            <?php if ($canProducts): ?>
             <a href="<?= BASE_URL ?>/modules/products/products.php" class="<?= $navLinkClass($isProducts) ?>" <?= $isProducts ? 'aria-current="page"' : '' ?>>
                 <?= app_icon('products') ?>
                 <span class="app-nav-text">Products</span>
             </a>
+            <?php endif; ?>
         </div>
 
+        <?php if ($showOperations): ?>
         <div class="app-nav-group">
             <span class="app-nav-label">Operations</span>
+            <?php if ($canInventory): ?>
             <details class="app-nav-details" <?= $isInventory ? 'open' : '' ?>>
                 <summary class="app-nav-link app-nav-summary<?= $isInventory ? ' active' : '' ?>" <?= $isInventoryOverview ? 'aria-current="page"' : '' ?>>
                     <?= app_icon('inventory') ?>
@@ -82,20 +112,29 @@ $navLinkClass = static function (bool $active): string {
                     </a>
                 </div>
             </details>
+            <?php endif; ?>
+            <?php if ($canOrders): ?>
             <a href="<?= BASE_URL ?>/modules/orders/orders.php" class="<?= $navLinkClass($isOrders) ?>" <?= $isOrders ? 'aria-current="page"' : '' ?>>
                 <?= app_icon('orders') ?>
                 <span class="app-nav-text">Orders</span>
             </a>
+            <?php endif; ?>
+            <?php if ($canCustomers): ?>
             <a href="<?= BASE_URL ?>/modules/customers/customers.php" class="<?= $navLinkClass($isCustomers) ?>" <?= $isCustomers ? 'aria-current="page"' : '' ?>>
                 <?= app_icon('customers') ?>
                 <span class="app-nav-text">Customers</span>
             </a>
+            <?php endif; ?>
+            <?php if ($canDiscounts): ?>
             <a href="<?= BASE_URL ?>/modules/discounts/discounts.php" class="<?= $navLinkClass($isDiscounts) ?>" <?= $isDiscounts ? 'aria-current="page"' : '' ?>>
                 <?= app_icon('discounts') ?>
                 <span class="app-nav-text">Discounts</span>
             </a>
+            <?php endif; ?>
         </div>
+        <?php endif; ?>
 
+        <?php if ($showReports): ?>
         <div class="app-nav-group">
             <span class="app-nav-label">Reports</span>
             <a href="<?= BASE_URL ?>/modules/reports/daily_sales.php" class="<?= $navLinkClass($isReports) ?>" <?= $isReports ? 'aria-current="page"' : '' ?>>
@@ -103,26 +142,37 @@ $navLinkClass = static function (bool $active): string {
                 <span class="app-nav-text">Reports</span>
             </a>
         </div>
+        <?php endif; ?>
 
+        <?php if ($showAdmin): ?>
         <div class="app-nav-group">
             <span class="app-nav-label">Administration</span>
+            <?php if ($canUsers): ?>
             <a href="<?= BASE_URL ?>/modules/users/users.php" class="<?= $navLinkClass($isUsers) ?>" <?= $isUsers ? 'aria-current="page"' : '' ?>>
                 <?= app_icon('users') ?>
                 <span class="app-nav-text">Users</span>
             </a>
+            <?php endif; ?>
+            <?php if ($canProfile): ?>
             <a href="<?= BASE_URL ?>/modules/users/profile.php" class="<?= $navLinkClass($isProfile) ?>" <?= $isProfile ? 'aria-current="page"' : '' ?>>
                 <?= app_icon('profile') ?>
                 <span class="app-nav-text">My Profile</span>
             </a>
+            <?php endif; ?>
+            <?php if ($canQrMenu): ?>
             <a href="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php" class="<?= $navLinkClass($isQrMenu) ?>" <?= $isQrMenu ? 'aria-current="page"' : '' ?>>
                 <?= app_icon('qr') ?>
                 <span class="app-nav-text">QR Menu</span>
             </a>
+            <?php endif; ?>
+            <?php if ($canSettings): ?>
             <a href="<?= BASE_URL ?>/modules/settings/settings.php" class="<?= $navLinkClass($isSettings) ?>" <?= $isSettings ? 'aria-current="page"' : '' ?>>
                 <?= app_icon('settings') ?>
                 <span class="app-nav-text">Settings</span>
             </a>
+            <?php endif; ?>
         </div>
+        <?php endif; ?>
     </nav>
 
     <div class="app-sidebar-footer">

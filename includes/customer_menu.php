@@ -1,14 +1,14 @@
 <?php
+require_once __DIR__ . '/../config/qr_access.php';
+
+function customerMenuBaseUrl(): string
+{
+    return qrAccessBaseUrl();
+}
+
 function customerMenuUrl(): string
 {
-    $host = strtolower((string) ($_SERVER['HTTP_HOST'] ?? ''));
-    $host = preg_replace('/:\d+$/', '', $host);
-
-    if (in_array($host, ['brewandbean.site.je', 'www.brewandbean.site.je'], true)) {
-        return 'https://brewandbean.site.je/order/';
-    }
-
-    return rtrim(BASE_URL, '/') . '/order/';
+    return qrAccessMenuUrl();
 }
 
 function customerMenuPrice($price): string

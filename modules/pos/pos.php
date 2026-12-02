@@ -9,6 +9,7 @@ require_once __DIR__ . '/../../includes/order_queue.php';
 $isMayaReturn = $_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'maya_return';
 if (!$isMayaReturn) {
     requireLogin();
+    requireModuleAccess('pos');
 }
 if (empty($_SESSION['pos_customer_payment_csrf']) || !is_string($_SESSION['pos_customer_payment_csrf'])) {
     $_SESSION['pos_customer_payment_csrf'] = bin2hex(random_bytes(32));

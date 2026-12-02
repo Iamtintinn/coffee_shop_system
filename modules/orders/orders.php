@@ -525,6 +525,45 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
     </div>
 </div>
 
+<script>
+(function () {
+    var wrap = document.querySelector('.orders-table-wrap');
+    if (!wrap) {
+        return;
+    }
+
+    var rows = wrap.querySelectorAll('.orders-table tbody tr');
+    var visibleRows = 15;
+
+    var sizeToVisibleRows = function () {
+        if (rows.length <= visibleRows) {
+            wrap.style.maxHeight = '';
+            return;
+        }
+
+        var height = 0;
+        for (var i = 0; i < visibleRows; i++) {
+            height += rows[i].getBoundingClientRect().height;
+        }
+
+        var head = wrap.querySelector('.orders-table thead');
+        if (head) {
+            height += head.getBoundingClientRect().height;
+        }
+
+        wrap.style.maxHeight = Math.ceil(height) + 'px';
+    };
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', sizeToVisibleRows);
+    } else {
+        sizeToVisibleRows();
+    }
+
+    window.addEventListener('resize', sizeToVisibleRows);
+})();
+</script>
+
 <div class="modal-overlay" id="orderDetailsModal">
     <div class="modal order-details-modal" role="dialog" aria-modal="true" aria-labelledby="orderDetailsTitle">
         <div class="modal-header">
