@@ -7,6 +7,20 @@ requireLogin();
 
 $page_title = 'QR Menu';
 $menuUrl = customerMenuUrl();
+$qrImageSource = 'data:image/svg+xml;base64,';
+require_once __DIR__ . '/../../vendor/php-qrcode/qrcode.php';
+$qrCode = new QRCode($menuUrl, [
+    's' => 'qrh',
+    'sf' => 12,
+    'p' => 2,
+    'bc' => '#FFFFFF',
+    'fc' => '#2F2118',
+]);
+$svgData = $qrCode->render_svg();
+if ($svgData === '') {
+    throw new RuntimeException('The QR code image could not be generated.');
+}
+$qrImageSource .= base64_encode($svgData);
 $availableCount = 0;
 
 try {
@@ -599,7 +613,7 @@ body.qr-menu-page .qr-copy-status.is-error {
 
             <div class="qr-preview-body">
                 <div class="qr-code-shell">
-                    <img src="qr_image.php" alt="QR code linking to the Brew &amp; Bean digital menu" width="544" height="544">
+                    <img src="<?= htmlspecialchars($qrImageSource, ENT_QUOTES, 'UTF-8') ?>" alt="QR code linking to the Brew &amp; Bean digital menu" width="544" height="544">
                 </div>
                 <span class="qr-preview-kicker">Scan to view</span>
                 <h2>Our digital menu</h2>
@@ -631,7 +645,7 @@ body.qr-menu-page .qr-copy-status.is-error {
                 </div>
 
                 <div class="qr-actions">
-                    <a class="qr-action qr-action-primary" href="qr_image.php?download=1" download="brew-and-bean-menu-qr.png">
+                    <a class="qr-action qr-action-primary" href="qr_image.php?download=1" download="brew-and-bean-menu-qr.svg">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                         Download QR
                     </a>

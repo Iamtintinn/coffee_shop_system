@@ -102,6 +102,48 @@ class QRCode {
 		return $image;
 	}
 
+	public function render_svg() {
+		list($code, $widths, $width, $height, $x, $y, $w, $h) = $this->encode_and_calculate_size($this->data, $this->options);
+
+		$background = preg_replace('/[^0-9A-Fa-f]/', '', $this->options['bc'] ?? 'FFFFFF');
+		$foreground = preg_replace('/[^0-9A-Fa-f]/', '', $this->options['fc'] ?? '000000');
+		$background = (strlen($background) === 6) ? strtoupper($background) : 'FFFFFF';
+		$foreground = (strlen($foreground) === 6) ? strtoupper($foreground) : '000000';
+
+		list($symbolWidth, $symbolHeight) = $this->calculate_size($code, $widths);
+		if ($symbolWidth && $symbolHeight) {
+			$scale = min($w / $symbolWidth, $h / $symbolHeight);
+			$scale = (($scale > 1) ? floor($scale) : 1);
+			$x = floor($x + ($w - $symbolWidth * $scale) / 2);
+			$y = floor($y + ($h - $symbolHeight * $scale) / 2);
+		} else {
+			$scale = 1;
+			$x = floor($x + $w / 2);
+			$y = floor($y + $h / 2);
+		}
+
+		$x += $code['q'][3] * $widths[0] * $scale;
+		$y += $code['q'][0] * $widths[0] * $scale;
+		$moduleSize = $widths[1] * $scale;
+		$path = [];
+		foreach ($code['b'] as $row => $modules) {
+			foreach ($modules as $column => $isDark) {
+				if ($isDark) {
+					$moduleX = $x + $column * $moduleSize;
+					$moduleY = $y + $row * $moduleSize;
+					$path[] = 'M' . $moduleX . ' ' . $moduleY
+						. 'h' . $moduleSize . 'v' . $moduleSize
+						. 'h-' . $moduleSize . 'z';
+				}
+			}
+		}
+
+		return '<svg xmlns="http://www.w3.org/2000/svg" width="' . (int) $width
+			. '" height="' . (int) $height . '" viewBox="0 0 ' . (int) $width . ' ' . (int) $height
+			. '"><rect width="100%" height="100%" fill="#' . $background
+			. '"/><path fill="#' . $foreground . '" d="' . implode('', $path) . '"/></svg>';
+	}
+
 	/* - - - - INTERNAL FUNCTIONS - - - - */
 
 	private function encode_and_calculate_size($data, $options) {
