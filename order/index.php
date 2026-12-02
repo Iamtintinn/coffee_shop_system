@@ -38,6 +38,7 @@ foreach ($products as $product) {
 }
 
 $menuUrl = customerMenuUrl();
+$customizationCatalog = customerMenuCustomizationCatalog();
 $availableProductCount = count(array_filter($products, static fn(array $product): bool => $product['status'] === 'available'));
 $categoryCount = count($categoryCounts);
 $cssVersion = @filemtime(__DIR__ . '/../assets/css/customer-menu.css') ?: '1';
@@ -212,7 +213,7 @@ $jsVersion = @filemtime(__DIR__ . '/../assets/js/customer-menu.js') ?: '1';
         <dialog class="customer-order-dialog" id="productDialog" aria-labelledby="productDialogTitle">
             <form method="dialog" class="customer-order-dialog-head">
                 <div>
-                    <span class="customer-order-kicker">Make it yours</span>
+                    <span class="customer-order-kicker" id="productDialogKicker">Make it yours</span>
                     <h2 id="productDialogTitle">Customize your drink</h2>
                 </div>
                 <button type="submit" class="customer-dialog-close" aria-label="Close customization">&times;</button>
@@ -222,38 +223,94 @@ $jsVersion = @filemtime(__DIR__ . '/../assets/js/customer-menu.js') ?: '1';
                 <div>
                     <strong id="dialogProductName"></strong>
                     <span id="dialogProductPrice"></span>
+                    <small id="dialogProductBaseNote"></small>
                 </div>
             </div>
             <div class="customer-variation-grid" id="drinkVariations">
                 <label>Size
                     <select id="drinkSize">
-                        <option value="small">Small</option>
-                        <option value="medium">Medium (+₱15.00)</option>
-                        <option value="large">Large (+₱25.00)</option>
+                        <?php foreach ($customizationCatalog['sizes'] as $sizeKey => $sizeOption): ?>
+                            <option value="<?= htmlspecialchars($sizeKey, ENT_QUOTES, 'UTF-8') ?>" data-price="<?= htmlspecialchars((string) $sizeOption['price'], ENT_QUOTES, 'UTF-8') ?>">
+                                <?= htmlspecialchars($sizeOption['label'] . ($sizeOption['price'] > 0 ? ' (+₱' . number_format((float) $sizeOption['price'], 2) . ')' : ''), ENT_QUOTES, 'UTF-8') ?>
+                            </option>
+                        <?php endforeach; ?>
                     </select>
                 </label>
                 <label>Temperature
                     <select id="drinkTemperature">
-                        <option value="hot">Hot</option>
-                        <option value="iced">Iced</option>
+                        <?php foreach ($customizationCatalog['temperatures'] as $tempKey => $tempLabel): ?>
+                            <option value="<?= htmlspecialchars($tempKey, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($tempLabel, ENT_QUOTES, 'UTF-8') ?></option>
+                        <?php endforeach; ?>
                     </select>
                 </label>
                 <label>Sugar
                     <select id="drinkSugar">
-                        <option value="0%">0%</option>
-                        <option value="25%">25%</option>
-                        <option value="50%" selected>50%</option>
-                        <option value="75%">75%</option>
-                        <option value="100%">100%</option>
+                        <?php foreach ($customizationCatalog['sugar_levels'] as $sugarLevel): ?>
+                            <option value="<?= htmlspecialchars($sugarLevel, ENT_QUOTES, 'UTF-8') ?>"<?= $sugarLevel === '50%' ? ' selected' : '' ?>><?= htmlspecialchars($sugarLevel, ENT_QUOTES, 'UTF-8') ?></option>
+                        <?php endforeach; ?>
                     </select>
                 </label>
                 <label>Ice
                     <select id="drinkIce">
-                        <option value="none">No Ice</option>
-                        <option value="less">Less Ice</option>
-                        <option value="regular" selected>Regular Ice</option>
-                        <option value="extra">Extra Ice</option>
+                        <?php foreach ($customizationCatalog['ice_levels'] as $iceKey => $iceLabel): ?>
+                            <option value="<?= htmlspecialchars($iceKey, ENT_QUOTES, 'UTF-8') ?>"<?= $iceKey === 'regular' ? ' selected' : '' ?>><?= htmlspecialchars($iceLabel, ENT_QUOTES, 'UTF-8') ?></option>
+                        <?php endforeach; ?>
                     </select>
+                </label>
+            </div>
+            <div class="customer-dialog-section" id="drinkAddonsSection">
+                <div class="customer-dialog-section-head">
+                    <span class="customer-dialog-label">Add-ons</span>
+                    <small>Tap + to add extras to each cup</small>
+                </div>
+                <div class="customer-addons-grid" id="dialogAddonsGrid">
+                    <?php foreach ($customizationCatalog['addons'] as $addonId => $addon): ?>
+                        <div class="customer-addon-card" data-addon-card data-addon-id="<?= htmlspecialchars($addonId, ENT_QUOTES, 'UTF-8') ?>" data-addon-price="<?= htmlspecialchars((string) $addon['price'], ENT_QUOTES, 'UTF-8') ?>" data-addon-qty="0">
+                            <div class="customer-addon-info">
+                                <span class="customer-addon-name"><?= htmlspecialchars($addon['label'], ENT_QUOTES, 'UTF-8') ?></span>
+                                <span class="customer-addon-price">+₱<?= number_format((float) $addon['price'], 2) ?></span>
+                            </div>
+                            <div class="customer-stepper" role="group" aria-label="<?= htmlspecialchars($addon['label'], ENT_QUOTES, 'UTF-8') ?> quantity">
+                                <button type="button" data-addon-step="-1" aria-label="Remove one <?= htmlspecialchars($addon['label'], ENT_QUOTES, 'UTF-8') ?>" disabled>&minus;</button>
+                                <span data-addon-qty-value>0</span>
+                                <button type="button" data-addon-step="1" aria-label="Add one <?= htmlspecialchars($addon['label'], ENT_QUOTES, 'UTF-8') ?>">+</button>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            </div>
+            <div class="customer-dialog-section customer-qty-summary-row">
+                <div class="customer-dialog-qty-block">
+                    <span class="customer-dialog-label">Quantity</span>
+                    <div class="customer-stepper customer-stepper-lg" role="group" aria-label="Item quantity">
+                        <button type="button" id="dialogQtyMinus" aria-label="Decrease quantity">&minus;</button>
+                        <span id="dialogQtyValue">1</span>
+                        <button type="button" id="dialogQtyPlus" aria-label="Increase quantity">+</button>
+                    </div>
+                </div>
+                <div class="customer-dialog-summary-card" aria-live="polite">
+                    <div class="customer-dialog-summary-row">
+                        <span>Item subtotal</span>
+                        <strong id="dialogSummaryBase">₱0.00</strong>
+                    </div>
+                    <div class="customer-dialog-summary-row" id="dialogSummaryAddonsRow">
+                        <span>Add-ons</span>
+                        <strong id="dialogSummaryAddons">₱0.00</strong>
+                    </div>
+                    <div class="customer-dialog-summary-row">
+                        <span>Qty</span>
+                        <strong id="dialogSummaryQty">1</strong>
+                    </div>
+                    <div class="customer-dialog-summary-row is-total">
+                        <span>Total</span>
+                        <strong id="dialogSummaryTotal">₱0.00</strong>
+                    </div>
+                </div>
+            </div>
+            <div class="customer-dialog-section">
+                <label class="customer-checkout-field customer-dialog-notes-field" for="productInstructions">
+                    Special instructions
+                    <textarea id="productInstructions" rows="2" maxlength="1000" placeholder="Optional special instructions"></textarea>
                 </label>
             </div>
             <div class="customer-order-dialog-actions">
@@ -308,7 +365,11 @@ $jsVersion = @filemtime(__DIR__ . '/../assets/js/customer-menu.js') ?: '1';
         </footer>
     </div>
 
-    <script>window.customerOrderConfig = <?= json_encode(['csrfToken' => $csrfToken, 'baseUrl' => rtrim(BASE_URL, '/')]) ?>;</script>
+    <script>window.customerOrderConfig = <?= json_encode([
+        'csrfToken' => $csrfToken,
+        'baseUrl' => rtrim(BASE_URL, '/'),
+        'customizationCatalog' => $customizationCatalog,
+    ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;</script>
     <script src="<?= BASE_URL ?>/assets/js/customer-menu.js?v=<?= $jsVersion ?>"></script>
 </body>
 </html>

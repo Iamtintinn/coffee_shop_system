@@ -159,10 +159,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $respond(422, ['success' => false, 'error' => 'Your cart is empty or contains too many different items.']);
         }
 
-        $sizePrices = ['small' => 0.0, 'medium' => 15.0, 'large' => 25.0];
-        $temperatures = ['hot', 'iced'];
-        $sugarLevels = ['0%', '25%', '50%', '75%', '100%'];
-        $iceLevels = ['none', 'less', 'regular', 'extra'];
+        $catalog = customerMenuCustomizationCatalog();
+        $sizePrices = array_map(
+            static fn(array $sizeOption): float => (float) $sizeOption['price'],
+            $catalog['sizes']
+        );
+        $temperatures = array_keys($catalog['temperatures']);
+        $sugarLevels = $catalog['sugar_levels'];
+        $iceLevels = array_keys($catalog['ice_levels']);
+        $addonCatalog = $catalog['addons'];
         $items = [];
         $subtotal = 0.0;
 
@@ -194,12 +199,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new DomainException('A selected item is no longer available. Update your cart and try again.');
             }
 
-            $isDrink = preg_match('/coffee|tea|drink|beverage|refresh|frappe|juice|smoothie|soda|lemonade/i', (string) $product['category_name']) === 1;
+            $isDrink = isCustomerMenuDrink((string) $product['category_name']);
             $size = null;
             $temperature = null;
             $sugar = null;
             $ice = null;
             $sizePrice = 0.0;
+            $selectedAddons = [];
+            $addonTotal = 0.0;
 
             if ($isDrink) {
                 $size = is_string($submittedItem['size'] ?? null) ? strtolower($submittedItem['size']) : '';
@@ -211,9 +218,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new DomainException('A drink variation is invalid. Update your cart and try again.');
                 }
                 $sizePrice = $sizePrices[$size];
+
+                $rawAddons = $submittedItem['addons'] ?? ($submittedItem['addon_ids'] ?? []);
+                if (!is_array($rawAddons)) {
+                    throw new DomainException('A drink add-on selection is invalid. Update your cart and try again.');
+                }
+                $addonCounts = [];
+                foreach ($rawAddons as $rawAddon) {
+                    if (is_array($rawAddon)) {
+                        $addonId = $rawAddon['id'] ?? '';
+                        $addonQty = filter_var($rawAddon['qty'] ?? 0, FILTER_VALIDATE_INT);
+                    } else {
+                        $addonId = $rawAddon;
+                        $addonQty = 1;
+                    }
+                    if (!is_string($addonId) || !isset($addonCatalog[$addonId]) || $addonQty === false || $addonQty < 0 || $addonQty > 99) {
+                        throw new DomainException('A drink add-on selection is invalid. Update your cart and try again.');
+                    }
+                    if ($addonQty === 0) {
+                        continue;
+                    }
+                    $addonCounts[$addonId] = min(99, ($addonCounts[$addonId] ?? 0) + $addonQty);
+                }
+                foreach ($addonCounts as $addonId => $addonQty) {
+                    $selectedAddons[] = ['id' => $addonId, 'qty' => $addonQty];
+                    $addonTotal += (float) $addonCatalog[$addonId]['price'] * $addonQty;
+                }
             }
 
-            $unitPrice = round((float) $product['price'] + $sizePrice, 2);
+            $instructions = is_scalar($submittedItem['instructions'] ?? null)
+                ? substr(trim((string) $submittedItem['instructions']), 0, 1000)
+                : '';
+
+            $unitPrice = round((float) $product['price'] + $sizePrice + $addonTotal, 2);
             $subtotal += $unitPrice * $quantity;
             $items[] = [
                 'product_id' => (int) $product['product_id'],
@@ -224,6 +261,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'temperature' => $temperature,
                 'sugar_level' => $sugar,
                 'ice_level' => $ice,
+                'instructions' => $instructions !== '' ? $instructions : null,
+                'addons' => $selectedAddons,
             ];
         }
 
@@ -239,8 +278,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $updateOrderNumber->execute([$orderNumber, $orderId]);
 
         $insertItem = $pdo->prepare("
-            INSERT INTO order_items (order_id, product_id, product_name, quantity, price, size, temperature, sugar_level, ice_level)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO order_items (order_id, product_id, product_name, quantity, price, size, temperature, sugar_level, ice_level, instructions)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ");
+        $insertAddon = $pdo->prepare("
+            INSERT INTO order_addons (order_item_id, addon_name, price)
+            VALUES (?, ?, ?)
         ");
         foreach ($items as $item) {
             $insertItem->execute([
@@ -253,7 +296,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $item['temperature'],
                 $item['sugar_level'],
                 $item['ice_level'],
+                $item['instructions'],
             ]);
+            $orderItemId = (int) $pdo->lastInsertId();
+            foreach ($item['addons'] as $addonSelection) {
+                $addonMeta = $addonCatalog[$addonSelection['id']] ?? null;
+                if (!$addonMeta) {
+                    continue;
+                }
+                for ($addonIndex = 0; $addonIndex < $addonSelection['qty']; $addonIndex++) {
+                    $insertAddon->execute([
+                        $orderItemId,
+                        $addonMeta['db_name'],
+                        (float) $addonMeta['price'],
+                    ]);
+                }
+            }
         }
 
         $paymentMethod = $paymentChoice;
@@ -499,7 +557,8 @@ $csrfToken = (string) $_SESSION['customer_order_csrf'];
             'cartStorageKey' => 'brewBeanCustomerCartV1',
             'csrfToken' => $csrfToken,
             'submissionNonce' => $submissionNonce,
-        ], JSON_UNESCAPED_SLASHES) ?>;
+            'customizationCatalog' => customerMenuCustomizationCatalog(),
+        ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
     </script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU" crossorigin="anonymous"></script>
     <script src="<?= BASE_URL ?>/assets/js/customer-checkout.js?v=<?= $checkoutJsVersion ?>" defer></script>

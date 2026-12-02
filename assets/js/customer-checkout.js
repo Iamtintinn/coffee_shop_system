@@ -12,6 +12,15 @@
     var qrDialog = document.getElementById('qrphPaymentDialog');
     var paymentPollTimer = null;
     var paymentRequestInFlight = false;
+    var catalog = config.customizationCatalog || {};
+    var addonCatalog = catalog.addons || {
+        addon_extra_shot: { label: 'Extra Shot', price: 25 },
+        addon_vanilla: { label: 'Vanilla Syrup', price: 15 },
+        addon_caramel: { label: 'Caramel Sauce', price: 15 },
+        addon_whipped_cream: { label: 'Whipped Cream', price: 20 },
+        addon_soy_milk: { label: 'Soy Milk', price: 20 },
+        addon_almond_milk: { label: 'Almond Milk', price: 25 }
+    };
     var cart = readCart();
 
     function readCart() {
@@ -31,8 +40,26 @@
     }
 
     function variationLabel(item) {
-        if (!item.size) return '';
-        return [item.size, item.temperature, item.sugar + ' sugar', item.ice + ' ice'].join(' · ');
+        var parts = [];
+        if (item.size) {
+            parts.push(item.size, item.temperature, item.sugar + ' sugar', item.ice + ' ice');
+        }
+        var addons = Array.isArray(item.addons) ? item.addons : [];
+        var addonDescriptions = addons.filter(function (addon) {
+            return addon && typeof addon.id === 'string' && Number(addon.qty) > 0;
+        }).map(function (addon) {
+            var meta = addonCatalog[addon.id];
+            var qty = Number(addon.qty) || 1;
+            if (!meta) return addon.id + (qty > 1 ? ' ×' + qty : '');
+            return (qty > 1 ? meta.label + ' ×' + qty : meta.label) + ' (+' + currency(Number(meta.price) * qty) + ')';
+        });
+        if (addonDescriptions.length) {
+            parts.push('Add-ons: ' + addonDescriptions.join(', '));
+        }
+        if (item.instructions) {
+            parts.push('Note: ' + String(item.instructions));
+        }
+        return parts.join(' · ');
     }
 
     function renderSummary() {
@@ -186,7 +213,9 @@
                             size: item.size,
                             temperature: item.temperature,
                             sugar: item.sugar,
-                            ice: item.ice
+                            ice: item.ice,
+                            addons: Array.isArray(item.addons) ? item.addons : [],
+                            instructions: typeof item.instructions === 'string' ? item.instructions : ''
                         };
                     })
                 })

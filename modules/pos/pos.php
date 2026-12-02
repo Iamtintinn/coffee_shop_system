@@ -947,7 +947,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'load_qr
         }
 
         $itemStmt = $pdo->prepare("
-            SELECT oi.product_id, oi.product_name, oi.quantity, oi.price, oi.size,
+            SELECT oi.order_item_id, oi.product_id, oi.product_name, oi.quantity, oi.price, oi.size,
                    oi.temperature, oi.sugar_level, oi.ice_level, oi.instructions,
                    p.category_id, c.name AS category_name
             FROM order_items oi
@@ -961,6 +961,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'load_qr
         if (!$order['items']) {
             throw new RuntimeException('This QR order has no saved items.');
         }
+
+        $addonStmt = $pdo->prepare("
+            SELECT addon_name, price
+            FROM order_addons
+            WHERE order_item_id = ?
+            ORDER BY order_addon_id ASC
+        ");
+        foreach ($order['items'] as &$orderItem) {
+            $addonStmt->execute([(int) $orderItem['order_item_id']]);
+            $orderItem['addons'] = $addonStmt->fetchAll();
+        }
+        unset($orderItem);
 
         echo json_encode(['success' => true, 'order' => $order], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     } catch (DomainException $e) {
@@ -11535,6 +11547,15 @@ document.getElementById('onlineOrderLookupForm').addEventListener('submit', asyn
                         payment_status: String(order.payment_status || 'pending'),
                         kitchen_queue_number: order.kitchen_queue_number || null
                     };
+                    const qrAddonIdByName = {
+                        'extra espresso shot': 'addon_extra_shot',
+                        'extra shot': 'addon_extra_shot',
+                        'vanilla syrup': 'addon_vanilla',
+                        'caramel sauce': 'addon_caramel',
+                        'whipped cream': 'addon_whipped_cream',
+                        'soy milk': 'addon_soy_milk',
+                        'almond milk': 'addon_almond_milk'
+                    };
                     cart = order.items.map(item => ({
                         id: Number(item.product_id) || 0,
                         categoryId: Number(item.category_id) || 0,
@@ -11542,7 +11563,7 @@ document.getElementById('onlineOrderLookupForm').addEventListener('submit', asyn
                         isDrink: Boolean(item.size || item.temperature || item.sugar_level || item.ice_level),
                         basePrice: Number(item.price) || 0,
                         sizePrice: 0,
-                        addonTotal: 0,
+                        addonTotal: (item.addons || []).reduce((sum, addon) => sum + (Number(addon && addon.price) || 0), 0),
                         price: Number(item.price) || 0,
                         qty: Number(item.quantity) || 1,
                         size: String(item.size || '').toLowerCase(),
@@ -11550,7 +11571,13 @@ document.getElementById('onlineOrderLookupForm').addEventListener('submit', asyn
                         sugar: String(item.sugar_level || ''),
                         ice: String(item.ice_level || '').toLowerCase(),
                         instructions: String(item.instructions || ''),
-                        addons: []
+                        addons: normalizeAddonSelections((item.addons || []).map(addon => {
+                            const rawName = String((addon && (addon.addon_name || addon.name)) || '').trim();
+                            return {
+                                id: qrAddonIdByName[rawName.toLowerCase()] || rawName,
+                                qty: Number(addon && addon.qty) || 1
+                            };
+                        }))
                     }));
                     discountState = { type: 'none', promoCode: '' };
                     renderCart();

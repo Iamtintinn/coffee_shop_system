@@ -89,9 +89,55 @@
     var cartBarSubtotal = document.getElementById('cartBarSubtotal');
     var checkoutBarLink = document.getElementById('checkoutBarLink');
     var drinkVariations = document.getElementById('drinkVariations');
+    var drinkAddonsSection = document.getElementById('drinkAddonsSection');
+    var addonsGrid = document.getElementById('dialogAddonsGrid');
+    var summaryAddonsRow = document.getElementById('dialogSummaryAddonsRow');
+    var dialogQtyMinus = document.getElementById('dialogQtyMinus');
+    var dialogQtyPlus = document.getElementById('dialogQtyPlus');
+    var dialogQtyValue = document.getElementById('dialogQtyValue');
+    var productInstructions = document.getElementById('productInstructions');
+    var confirmAddButton = document.getElementById('confirmAddProduct');
+    var catalog = config.customizationCatalog || {};
+    var sizeCatalog = catalog.sizes || {
+        small: { label: 'Small', price: 0 },
+        medium: { label: 'Medium', price: 15 },
+        large: { label: 'Large', price: 25 }
+    };
+    var addonCatalog = catalog.addons || {
+        addon_extra_shot: { label: 'Extra Shot', price: 25 },
+        addon_vanilla: { label: 'Vanilla Syrup', price: 15 },
+        addon_caramel: { label: 'Caramel Sauce', price: 15 },
+        addon_whipped_cream: { label: 'Whipped Cream', price: 20 },
+        addon_soy_milk: { label: 'Soy Milk', price: 20 },
+        addon_almond_milk: { label: 'Almond Milk', price: 25 }
+    };
     var selectedProduct = null;
+    var dialogQty = 1;
     var lastAddedProductName = '';
     var cart = readCart();
+
+    function normalizeAddons(addons) {
+        var counts = {};
+        (Array.isArray(addons) ? addons : []).forEach(function (addon) {
+            var id = typeof addon === 'string' ? addon : (addon && addon.id);
+            var qty = typeof addon === 'string' ? 1 : Math.max(0, Math.min(99, parseInt(addon && addon.qty, 10) || 0));
+            if (typeof id === 'string' && Object.prototype.hasOwnProperty.call(addonCatalog, id) && qty > 0) {
+                counts[id] = Math.min(99, (counts[id] || 0) + qty);
+            }
+        });
+        return Object.keys(addonCatalog).filter(function (id) {
+            return counts[id] > 0;
+        }).map(function (id) {
+            return { id: id, qty: counts[id] };
+        });
+    }
+
+    function computeAddonTotal(addons) {
+        return normalizeAddons(addons).reduce(function (sum, addon) {
+            var meta = addonCatalog[addon.id];
+            return sum + (meta ? Number(meta.price) * addon.qty : 0);
+        }, 0);
+    }
 
     function readCart() {
         try {
@@ -101,18 +147,27 @@
                 return item && Number.isInteger(Number(item.id)) && Number(item.id) > 0
                     && Number.isInteger(Number(item.qty)) && Number(item.qty) > 0;
             }).map(function (item) {
+                var basePrice = Math.max(0, Number(item.basePrice) || 0);
+                var drink = isDrink(String(item.category || '')) || Boolean(item.size);
+                var size = drink && item.size && Object.prototype.hasOwnProperty.call(sizeCatalog, item.size) ? item.size : (drink ? 'small' : null);
+                var sizePrice = drink && size && sizeCatalog[size] ? Number(sizeCatalog[size].price) || 0 : 0;
+                var addons = drink ? normalizeAddons(item.addons) : [];
+                var addonTotal = drink ? computeAddonTotal(addons) : 0;
+                var computedUnitPrice = Math.round((basePrice + sizePrice + addonTotal) * 100) / 100;
                 return {
                     id: Number(item.id),
                     name: String(item.name || '').slice(0, 100),
                     category: String(item.category || '').slice(0, 100),
                     image: safeImage(item.image),
-                    basePrice: Math.max(0, Number(item.basePrice) || 0),
-                    unitPrice: Math.max(0, Number(item.unitPrice) || 0),
+                    basePrice: basePrice,
+                    unitPrice: basePrice > 0 ? computedUnitPrice : Math.max(0, Number(item.unitPrice) || 0),
                     qty: Math.min(50, Number(item.qty)),
-                    size: item.size || null,
-                    temperature: item.temperature || null,
-                    sugar: item.sugar || null,
-                    ice: item.ice || null
+                    size: size,
+                    temperature: drink ? (item.temperature || 'hot') : null,
+                    sugar: drink ? (item.sugar || '50%') : null,
+                    ice: drink ? (item.ice || 'regular') : null,
+                    addons: addons,
+                    instructions: typeof item.instructions === 'string' ? item.instructions.trim().slice(0, 1000) : ''
                 };
             });
         } catch (error) {
@@ -146,9 +201,28 @@
         return '₱' + (Number(value) || 0).toFixed(2);
     }
 
+    function describeAddons(addons) {
+        return normalizeAddons(addons).map(function (addon) {
+            var meta = addonCatalog[addon.id];
+            if (!meta) return addon.id;
+            var lineAddonPrice = Number(meta.price) * addon.qty;
+            return (addon.qty > 1 ? meta.label + ' ×' + addon.qty : meta.label) + ' (+' + money(lineAddonPrice) + ')';
+        });
+    }
+
     function optionSummary(item) {
-        if (!item.size) return '';
-        return [item.size.charAt(0).toUpperCase() + item.size.slice(1), item.temperature, item.sugar + ' sugar', item.ice + ' ice'].join(' · ');
+        var parts = [];
+        if (item.size) {
+            parts.push(item.size.charAt(0).toUpperCase() + item.size.slice(1), item.temperature, item.sugar + ' sugar', item.ice + ' ice');
+        }
+        var addonDescriptions = describeAddons(item.addons);
+        if (addonDescriptions.length) {
+            parts.push('Add-ons: ' + addonDescriptions.join(', '));
+        }
+        if (item.instructions) {
+            parts.push('Note: ' + item.instructions);
+        }
+        return parts.join(' · ');
     }
 
     function renderCart() {
@@ -229,6 +303,65 @@
         return /coffee|tea|drink|beverage|refresh|frappe|juice|smoothie|soda|lemonade/i.test(category);
     }
 
+    function setAddonCardQuantity(card, quantity) {
+        if (!card) return;
+        var safeQty = Math.max(0, Math.min(99, quantity));
+        card.dataset.addonQty = String(safeQty);
+        card.classList.toggle('is-active', safeQty > 0);
+        var valueEl = card.querySelector('[data-addon-qty-value]');
+        if (valueEl) valueEl.textContent = String(safeQty);
+        var minusBtn = card.querySelector('[data-addon-step="-1"]');
+        var plusBtn = card.querySelector('[data-addon-step="1"]');
+        if (minusBtn) minusBtn.disabled = safeQty === 0;
+        if (plusBtn) plusBtn.disabled = safeQty === 99;
+    }
+
+    function collectDialogAddons() {
+        var selected = [];
+        if (!addonsGrid) return selected;
+        addonsGrid.querySelectorAll('[data-addon-card]').forEach(function (card) {
+            var qty = parseInt(card.dataset.addonQty || '0', 10) || 0;
+            if (qty > 0 && card.dataset.addonId) {
+                selected.push({ id: card.dataset.addonId, qty: qty });
+            }
+        });
+        return normalizeAddons(selected);
+    }
+
+    function updateDialogPricing() {
+        if (!selectedProduct) return;
+        var drink = isDrink(selectedProduct.category);
+        var size = drink ? document.getElementById('drinkSize').value : null;
+        var sizePrice = drink && size && sizeCatalog[size] ? Number(sizeCatalog[size].price) || 0 : 0;
+        var addons = drink ? collectDialogAddons() : [];
+        var addonPerUnit = drink ? computeAddonTotal(addons) : 0;
+        var unitBasePlusSize = selectedProduct.basePrice + sizePrice;
+        var unitPrice = Math.round((unitBasePlusSize + addonPerUnit) * 100) / 100;
+        var baseLineSubtotal = unitBasePlusSize * dialogQty;
+        var addonsLineTotal = addonPerUnit * dialogQty;
+        var grandTotal = unitPrice * dialogQty;
+
+        document.getElementById('dialogProductPrice').textContent = money(unitPrice) + (dialogQty > 1 ? ' each' : '');
+        var baseNote = document.getElementById('dialogProductBaseNote');
+        if (baseNote) {
+            baseNote.textContent = (sizePrice > 0 || addonPerUnit > 0)
+                ? 'Base ' + money(selectedProduct.basePrice) + (sizePrice > 0 ? ' + Size ' + money(sizePrice) : '') + (addonPerUnit > 0 ? ' + Add-ons ' + money(addonPerUnit) : '')
+                : 'Base price';
+        }
+
+        if (dialogQtyValue) dialogQtyValue.textContent = String(dialogQty);
+        if (dialogQtyMinus) dialogQtyMinus.disabled = dialogQty <= 1;
+        if (dialogQtyPlus) dialogQtyPlus.disabled = dialogQty >= 50;
+
+        document.getElementById('dialogSummaryBase').textContent = money(baseLineSubtotal);
+        document.getElementById('dialogSummaryAddons').textContent = money(addonsLineTotal);
+        document.getElementById('dialogSummaryQty').textContent = String(dialogQty);
+        document.getElementById('dialogSummaryTotal').textContent = money(grandTotal);
+        if (confirmAddButton) {
+            confirmAddButton.textContent = 'Add to cart · ' + money(grandTotal);
+        }
+    }
+
     function openProduct(button) {
         if (!productDialog) return;
         selectedProduct = {
@@ -238,20 +371,55 @@
             basePrice: Number(button.dataset.productPrice) || 0,
             image: safeImage(button.dataset.productImage)
         };
+        dialogQty = 1;
+        var drink = isDrink(selectedProduct.category);
+        document.getElementById('productDialogKicker').textContent = drink ? 'Make it yours' : 'Made fresh for you';
+        document.getElementById('productDialogTitle').textContent = drink ? 'Customize your drink' : 'Customize your order';
         document.getElementById('dialogProductName').textContent = selectedProduct.name;
         document.getElementById('dialogProductImage').src = selectedProduct.image;
         document.getElementById('dialogProductImage').alt = selectedProduct.name;
-        document.getElementById('dialogProductPrice').textContent = money(selectedProduct.basePrice);
-        drinkVariations.hidden = !isDrink(selectedProduct.category);
+        drinkVariations.hidden = !drink;
+        if (drinkAddonsSection) drinkAddonsSection.hidden = !drink;
+        if (summaryAddonsRow) summaryAddonsRow.hidden = !drink;
         document.getElementById('drinkSize').value = 'small';
         document.getElementById('drinkTemperature').value = 'hot';
         document.getElementById('drinkSugar').value = '50%';
         document.getElementById('drinkIce').value = 'regular';
+        if (addonsGrid) {
+            addonsGrid.querySelectorAll('[data-addon-card]').forEach(function (card) {
+                setAddonCardQuantity(card, 0);
+            });
+        }
+        if (productInstructions) productInstructions.value = '';
+        updateDialogPricing();
         productDialog.showModal();
     }
 
     document.querySelectorAll('[data-add-product]:not(:disabled)').forEach(function (button) {
         button.addEventListener('click', function () { openProduct(button); });
+    });
+
+    document.getElementById('drinkSize')?.addEventListener('change', updateDialogPricing);
+
+    addonsGrid?.addEventListener('click', function (event) {
+        var stepButton = event.target.closest('[data-addon-step]');
+        if (!stepButton) return;
+        var card = stepButton.closest('[data-addon-card]');
+        if (!card) return;
+        var delta = parseInt(stepButton.dataset.addonStep || '0', 10) || 0;
+        var current = parseInt(card.dataset.addonQty || '0', 10) || 0;
+        setAddonCardQuantity(card, current + delta);
+        updateDialogPricing();
+    });
+
+    dialogQtyMinus?.addEventListener('click', function () {
+        dialogQty = Math.max(1, dialogQty - 1);
+        updateDialogPricing();
+    });
+
+    dialogQtyPlus?.addEventListener('click', function () {
+        dialogQty = Math.min(50, dialogQty + 1);
+        updateDialogPricing();
     });
 
     var openCartButton = document.getElementById('openCart');
@@ -268,23 +436,32 @@
         if (!selectedProduct) return;
         var drink = isDrink(selectedProduct.category);
         var size = drink ? document.getElementById('drinkSize').value : null;
-        var sizePrice = size === 'medium' ? 15 : size === 'large' ? 25 : 0;
+        var sizePrice = drink && size && sizeCatalog[size] ? Number(sizeCatalog[size].price) || 0 : 0;
+        var addons = drink ? collectDialogAddons() : [];
+        var addonTotal = drink ? computeAddonTotal(addons) : 0;
+        var instructions = productInstructions ? productInstructions.value.trim().slice(0, 1000) : '';
+        var unitPrice = Math.round((selectedProduct.basePrice + sizePrice + addonTotal) * 100) / 100;
         var variation = {
             size: size,
             temperature: drink ? document.getElementById('drinkTemperature').value : null,
             sugar: drink ? document.getElementById('drinkSugar').value : null,
-            ice: drink ? document.getElementById('drinkIce').value : null
+            ice: drink ? document.getElementById('drinkIce').value : null,
+            addons: addons,
+            instructions: instructions
         };
+        var addonSignature = JSON.stringify(variation.addons);
         var existing = cart.find(function (item) {
             return item.id === selectedProduct.id
                 && item.size === variation.size
                 && item.temperature === variation.temperature
                 && item.sugar === variation.sugar
-                && item.ice === variation.ice;
+                && item.ice === variation.ice
+                && (item.instructions || '') === variation.instructions
+                && JSON.stringify(normalizeAddons(item.addons)) === addonSignature;
         });
 
         if (existing) {
-            existing.qty = Math.min(50, existing.qty + 1);
+            existing.qty = Math.min(50, existing.qty + dialogQty);
         } else {
             cart.push({
                 id: selectedProduct.id,
@@ -292,12 +469,14 @@
                 category: selectedProduct.category,
                 image: selectedProduct.image,
                 basePrice: selectedProduct.basePrice,
-                unitPrice: selectedProduct.basePrice + sizePrice,
-                qty: 1,
+                unitPrice: unitPrice,
+                qty: dialogQty,
                 size: variation.size,
                 temperature: variation.temperature,
                 sugar: variation.sugar,
-                ice: variation.ice
+                ice: variation.ice,
+                addons: variation.addons,
+                instructions: variation.instructions
             });
         }
         lastAddedProductName = selectedProduct.name;

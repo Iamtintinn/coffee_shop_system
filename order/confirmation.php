@@ -26,13 +26,35 @@ if ($confirmationOrderId !== false && $confirmationOrderId > 0) {
 
     if ($order) {
         $itemsStmt = $pdo->prepare("
-            SELECT product_name, quantity, price, size, temperature, sugar_level, ice_level
+            SELECT order_item_id, product_name, quantity, price, size, temperature, sugar_level, ice_level, instructions
             FROM order_items
             WHERE order_id = ?
             ORDER BY order_item_id ASC
         ");
         $itemsStmt->execute([$confirmationOrderId]);
         $items = $itemsStmt->fetchAll();
+
+        $addonStmt = $pdo->prepare("
+            SELECT addon_name, price
+            FROM order_addons
+            WHERE order_item_id = ?
+            ORDER BY order_addon_id ASC
+        ");
+        foreach ($items as &$item) {
+            $addonStmt->execute([(int) $item['order_item_id']]);
+            $groupedAddons = [];
+            foreach ($addonStmt->fetchAll() as $addonRow) {
+                $addonName = (string) ($addonRow['addon_name'] ?? '');
+                $addonPrice = (float) ($addonRow['price'] ?? 0);
+                if (!isset($groupedAddons[$addonName])) {
+                    $groupedAddons[$addonName] = ['name' => $addonName, 'qty' => 0, 'total' => 0.0];
+                }
+                $groupedAddons[$addonName]['qty']++;
+                $groupedAddons[$addonName]['total'] += $addonPrice;
+            }
+            $item['addons'] = array_values($groupedAddons);
+        }
+        unset($item);
     }
 }
 
@@ -105,12 +127,24 @@ $cssVersion = @filemtime(__DIR__ . '/../assets/css/customer-order.css') ?: '1';
                             $item['sugar_level'] ? (string) $item['sugar_level'] . ' sugar' : null,
                             $item['ice_level'] ? ucfirst((string) $item['ice_level']) . ' ice' : null,
                         ]);
+                        $addonLabels = array_map(
+                            static fn(array $addon): string => ($addon['qty'] > 1
+                                ? $addon['name'] . ' ×' . $addon['qty']
+                                : $addon['name']) . ' (+₱' . number_format((float) $addon['total'], 2) . ')',
+                            $item['addons'] ?? []
+                        );
                         ?>
                         <div class="customer-confirmation-item">
                             <div>
                                 <strong><?= htmlspecialchars((string) $item['product_name'], ENT_QUOTES, 'UTF-8') ?></strong>
                                 <?php if ($options): ?>
                                     <small><?= htmlspecialchars(implode(' · ', $options), ENT_QUOTES, 'UTF-8') ?></small>
+                                <?php endif; ?>
+                                <?php if ($addonLabels): ?>
+                                    <small>Add-ons: <?= htmlspecialchars(implode(', ', $addonLabels), ENT_QUOTES, 'UTF-8') ?></small>
+                                <?php endif; ?>
+                                <?php if (!empty($item['instructions'])): ?>
+                                    <small>Note: <?= htmlspecialchars((string) $item['instructions'], ENT_QUOTES, 'UTF-8') ?></small>
                                 <?php endif; ?>
                                 <small>Qty <?= (int) $item['quantity'] ?> × ₱<?= number_format((float) $item['price'], 2) ?></small>
                             </div>
