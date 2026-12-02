@@ -5,9 +5,13 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../config/maya.php';
 require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/auth.php';
+require_once __DIR__ . '/../../includes/order_queue.php';
 $isMayaReturn = $_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'maya_return';
 if (!$isMayaReturn) {
     requireLogin();
+}
+if (empty($_SESSION['pos_customer_payment_csrf']) || !is_string($_SESSION['pos_customer_payment_csrf'])) {
+    $_SESSION['pos_customer_payment_csrf'] = bin2hex(random_bytes(32));
 }
 
 function resolvePosDiscount(
@@ -227,68 +231,18 @@ function resolvePosDiscount(
     ];
 }
 
-function requireMayaPaymentSettled(PDO $pdo, int $orderId): void
+function requireOrderPaymentSettled(PDO $pdo, int $orderId): void
 {
     $stmt = $pdo->prepare("
         SELECT 1
         FROM transactions
-        WHERE order_id = ? AND payment_method IN ('maya', 'qrph') AND payment_status <> 'paid'
+        WHERE order_id = ? AND payment_status <> 'paid'
         LIMIT 1
     ");
     $stmt->execute([$orderId]);
     if ($stmt->fetchColumn()) {
-        throw new RuntimeException('Maya payment must be completed before preparing this order.');
+        throw new RuntimeException('Payment must be completed before preparing this order.');
     }
-}
-
-function refreshMayaPaymentStatus(PDO $pdo, array $transaction): string
-{
-    $payment = mayaApiRequest(
-        'GET',
-        '/payments/v1/payments/' . rawurlencode((string) $transaction['payment_id'])
-    );
-    if (
-        isset($payment['id'])
-        && !hash_equals((string) $transaction['payment_id'], (string) $payment['id'])
-    ) {
-        throw new RuntimeException('Maya returned a payment that does not match this order.');
-    }
-
-    $paymentAmount = $payment['totalAmount']['value']
-        ?? $payment['amount']['value']
-        ?? $payment['amount']
-        ?? null;
-    if (
-        is_numeric($paymentAmount)
-        && round((float) $paymentAmount, 2) !== round((float) $transaction['amount'], 2)
-    ) {
-        throw new RuntimeException('Maya returned payment details that do not match this order.');
-    }
-    if (
-        isset($payment['requestReferenceNumber'])
-        && !hash_equals((string) $transaction['receipt_number'], (string) $payment['requestReferenceNumber'])
-    ) {
-        throw new RuntimeException('Maya returned payment details that do not match this order.');
-    }
-    if (isset($payment['currency']) && strtoupper((string) $payment['currency']) !== 'PHP') {
-        throw new RuntimeException('Maya returned payment details that do not match this order.');
-    }
-
-    $paymentStatus = strtoupper((string) ($payment['status'] ?? $payment['paymentStatus'] ?? ''));
-    if ($paymentStatus === 'PAYMENT_SUCCESS' || ($payment['isPaid'] ?? false) === true) {
-        $update = $pdo->prepare("UPDATE transactions SET payment_status = 'paid' WHERE transaction_id = ? AND payment_status = 'pending'");
-        $update->execute([(int) $transaction['transaction_id']]);
-        return 'paid';
-    }
-    if (in_array($paymentStatus, ['PAYMENT_FAILED', 'PAYMENT_EXPIRED', 'PAYMENT_CANCELLED', 'AUTH_FAILED'], true)) {
-        $update = $pdo->prepare("UPDATE transactions SET payment_status = 'failed' WHERE transaction_id = ? AND payment_status = 'pending'");
-        $update->execute([(int) $transaction['transaction_id']]);
-        $cancelOrder = $pdo->prepare("UPDATE orders SET status = 'cancelled' WHERE order_id = ? AND status = 'pending'");
-        $cancelOrder->execute([(int) $transaction['order_id']]);
-        return 'failed';
-    }
-
-    return 'pending';
 }
 
 $mayaReturnNotice = null;
@@ -301,7 +255,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'maya_re
         }
 
         $stmt = $pdo->prepare("
-            SELECT o.order_id, t.transaction_id, t.amount, t.payment_status,
+            SELECT o.order_id, o.order_number, o.kitchen_queue_number, t.transaction_id, t.amount, t.payment_status,
                    t.reference_number AS payment_id, t.receipt_number
             FROM orders o
             JOIN transactions t ON t.order_id = o.order_id
@@ -320,11 +274,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'maya_re
         }
 
         if ($mayaOrder['payment_status'] === 'paid') {
+            $queueStmt = $pdo->prepare('SELECT kitchen_queue_number FROM orders WHERE order_id = ?');
+            $queueStmt->execute([(int) $mayaOrder['order_id']]);
             $mayaReturnNotice = [
                 'success' => true,
                 'receipt_number' => (string) $mayaOrder['receipt_number'],
                 'total' => (float) $mayaOrder['amount'],
                 'order_id' => (int) $mayaOrder['order_id'],
+                'order_number' => $mayaOrder['order_number'],
+                'kitchen_queue_number' => $queueStmt->fetchColumn() ?: null,
             ];
         } else {
             $mayaReturnNotice = [
@@ -376,10 +334,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'maya_st
         }
         $stmt = $pdo->prepare("
             SELECT t.transaction_id, t.payment_status, t.receipt_number, t.amount,
-                   t.reference_number AS payment_id, o.order_id
+                   t.reference_number AS payment_id, o.order_id, o.kitchen_queue_number
             FROM transactions t
             JOIN orders o ON o.order_id = t.order_id
-            WHERE t.order_id = ? AND o.user_id = ? AND t.payment_method IN ('maya', 'qrph')
+            WHERE t.order_id = ?
+              AND (o.user_id = ? OR o.order_number IS NOT NULL)
+              AND t.payment_method IN ('maya', 'qrph')
             ORDER BY t.transaction_id DESC
             LIMIT 1
         ");
@@ -390,6 +350,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'maya_st
         }
         if ($status['payment_status'] === 'pending') {
             $status['payment_status'] = refreshMayaPaymentStatus($pdo, $status);
+            if ($status['payment_status'] === 'paid') {
+                $queueStmt = $pdo->prepare('SELECT kitchen_queue_number FROM orders WHERE order_id = ?');
+                $queueStmt->execute([(int) $status['order_id']]);
+                $status['kitchen_queue_number'] = $queueStmt->fetchColumn() ?: null;
+            }
         }
         echo json_encode([
             'success' => true,
@@ -397,6 +362,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'maya_st
             'receipt_number' => $status['receipt_number'],
             'total' => (float) $status['amount'],
             'order_id' => (int) $statusOrderId,
+            'kitchen_queue_number' => $status['kitchen_queue_number'],
         ]);
     } catch (Throwable $e) {
         http_response_code(400);
@@ -413,6 +379,182 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         $data = json_decode(file_get_contents('php://input'), true);
         if (!is_array($data)) {
             throw new Exception('Invalid request data');
+        }
+
+        if (isset($data['customer_order_id'])) {
+            $qrOrderId = filter_var($data['customer_order_id'], FILTER_VALIDATE_INT);
+            $qrCsrfToken = is_string($data['csrf_token'] ?? null) ? $data['csrf_token'] : '';
+            if ($qrOrderId === false || $qrOrderId < 1 || !hash_equals((string) $_SESSION['pos_customer_payment_csrf'], $qrCsrfToken)) {
+                throw new Exception('Invalid QR order payment request. Search for the order again.');
+            }
+
+            $paymentMethod = strtolower(trim((string) ($data['payment_method'] ?? 'cash')));
+            if (!in_array($paymentMethod, ['cash', 'card', 'qrph', 'maya'], true)) {
+                throw new Exception('Select a supported payment method.');
+            }
+
+            $pdo->beginTransaction();
+            $transactionStarted = true;
+            $orderStmt = $pdo->prepare("
+                SELECT order_id, order_number, total_amount, status
+                FROM orders
+                WHERE order_id = ? AND order_number IS NOT NULL
+                FOR UPDATE
+            ");
+            $orderStmt->execute([(int) $qrOrderId]);
+            $qrOrder = $orderStmt->fetch();
+            if (!$qrOrder || $qrOrder['status'] !== 'pending') {
+                throw new Exception('This QR order is no longer awaiting payment.');
+            }
+
+            $transactionStmt = $pdo->prepare("
+                SELECT transaction_id, amount, payment_method, payment_status, receipt_number
+                FROM transactions
+                WHERE order_id = ?
+                ORDER BY transaction_id DESC
+                LIMIT 1
+                FOR UPDATE
+            ");
+            $transactionStmt->execute([(int) $qrOrderId]);
+            $qrTransaction = $transactionStmt->fetch();
+            if (
+                !$qrTransaction
+                || $qrTransaction['payment_method'] !== 'cash'
+                || $qrTransaction['payment_status'] !== 'pending'
+                || round((float) $qrTransaction['amount'], 2) !== round((float) $qrOrder['total_amount'], 2)
+            ) {
+                throw new Exception('This QR order is not awaiting counter payment.');
+            }
+
+            $qrReceiptNumber = (string) ($qrTransaction['receipt_number'] ?: $qrOrder['order_number']);
+            if (in_array($paymentMethod, ['qrph', 'maya'], true)) {
+                $mayaPaymentType = $paymentMethod === 'maya'
+                    ? strtolower(trim((string) ($data['maya_payment_type'] ?? 'qrph')))
+                    : 'qrph';
+                if (!in_array($mayaPaymentType, ['qrph', 'wallet'], true)) {
+                    throw new Exception('Invalid Maya payment option.');
+                }
+
+                $mayaReturnToken = bin2hex(random_bytes(32));
+                $mayaReturnTokenHash = hash('sha256', $mayaReturnToken);
+                $returnUrl = BASE_URL . '/modules/pos/pos.php?action=maya_return&order_id='
+                    . rawurlencode((string) $qrOrderId) . '&token=' . rawurlencode($mayaReturnToken);
+                $mayaEndpoint = $paymentMethod === 'maya' && $mayaPaymentType === 'wallet'
+                    ? '/payby/v2/paymaya/payments'
+                    : '/payments/v1/qr/payments';
+                $mayaPayment = mayaApiRequest('POST', $mayaEndpoint, [
+                    'totalAmount' => [
+                        'currency' => 'PHP',
+                        'value' => number_format((float) $qrTransaction['amount'], 2, '.', ''),
+                    ],
+                    'redirectUrl' => [
+                        'success' => $returnUrl,
+                        'failure' => $returnUrl,
+                        'cancel' => $returnUrl,
+                    ],
+                    'requestReferenceNumber' => $qrReceiptNumber,
+                ], true);
+                $paymentId = trim((string) ($mayaPayment['paymentId'] ?? ''));
+                $paymentUrl = trim((string) ($mayaPayment['redirectUrl'] ?? ''));
+                if ($paymentId === '' || strlen($paymentId) > 50) {
+                    throw new RuntimeException('Maya did not return a valid payment session. Please try again.');
+                }
+                $qrCodeBody = null;
+                if ($paymentMethod === 'qrph' || $mayaPaymentType === 'qrph') {
+                    $qrCodeBody = trim((string) ($mayaPayment['qrCodeBody'] ?? ''));
+                    if ($qrCodeBody === '' || strlen($qrCodeBody) > 2048 || preg_match('//u', $qrCodeBody) !== 1) {
+                        throw new RuntimeException('Maya did not return a valid QR payment. Please try again.');
+                    }
+                }
+                $redirectParts = $paymentUrl !== '' ? parse_url($paymentUrl) : false;
+                $redirectHost = is_array($redirectParts) ? strtolower((string) ($redirectParts['host'] ?? '')) : '';
+                $trustedRedirectHost = $redirectHost === 'maya.ph'
+                    || str_ends_with($redirectHost, '.maya.ph')
+                    || $redirectHost === 'paymaya.com'
+                    || str_ends_with($redirectHost, '.paymaya.com');
+                if (
+                    $redirectParts === false
+                    || !filter_var($paymentUrl, FILTER_VALIDATE_URL)
+                    || strtolower((string) ($redirectParts['scheme'] ?? '')) !== 'https'
+                    || !$trustedRedirectHost
+                    || isset($redirectParts['user'])
+                    || isset($redirectParts['pass'])
+                    || (isset($redirectParts['port']) && $redirectParts['port'] !== 443)
+                ) {
+                    throw new RuntimeException('Maya returned an invalid QR payment address.');
+                }
+
+                $paymentUpdate = $pdo->prepare("
+                    UPDATE transactions
+                    SET payment_method = ?, payment_status = 'pending', maya_return_token_hash = ?,
+                        reference_number = ?, cash_received = NULL, change_due = NULL
+                    WHERE transaction_id = ? AND payment_status = 'pending'
+                ");
+                $paymentUpdate->execute([$paymentMethod, $mayaReturnTokenHash, $paymentId, (int) $qrTransaction['transaction_id']]);
+                if ($paymentUpdate->rowCount() !== 1) {
+                    throw new Exception('This QR order payment has already been processed.');
+                }
+                $pdo->commit();
+                $transactionStarted = false;
+                echo json_encode([
+                    'success' => true,
+                    'payment_pending' => true,
+                    'payment_method' => $paymentMethod,
+                    'maya_payment_type' => $paymentMethod === 'maya' ? $mayaPaymentType : 'qrph',
+                    'payment_url' => $paymentUrl,
+                    'qr_code_body' => $qrCodeBody,
+                    'order_id' => (int) $qrOrderId,
+                    'order_number' => (string) $qrOrder['order_number'],
+                    'receipt_number' => $qrReceiptNumber,
+                    'grand_total' => (float) $qrTransaction['amount'],
+                ]);
+                exit;
+            }
+
+            $cashReceived = $paymentMethod === 'cash' && is_numeric($data['cash_received'] ?? null)
+                ? round((float) $data['cash_received'], 2)
+                : null;
+            if ($paymentMethod === 'cash' && ($cashReceived === null || $cashReceived < (float) $qrTransaction['amount'])) {
+                throw new Exception('Cash received must cover the QR order total.');
+            }
+            $changeDue = $paymentMethod === 'cash'
+                ? round(max(0, $cashReceived - (float) $qrTransaction['amount']), 2)
+                : null;
+            $paymentUpdate = $pdo->prepare("
+                UPDATE transactions
+                SET payment_method = ?, payment_status = 'paid', maya_return_token_hash = NULL,
+                    reference_number = ?, cash_received = ?, change_due = ?
+                WHERE transaction_id = ? AND payment_status = 'pending'
+            ");
+            $paymentUpdate->execute([
+                $paymentMethod,
+                $qrReceiptNumber,
+                $cashReceived,
+                $changeDue,
+                (int) $qrTransaction['transaction_id'],
+            ]);
+            if ($paymentUpdate->rowCount() !== 1) {
+                throw new Exception('This QR order payment has already been processed.');
+            }
+
+            $queueNumber = assignKitchenQueueNumber($pdo, (int) $qrOrderId);
+            $pdo->commit();
+            $transactionStarted = false;
+            logActivity(
+                $pdo,
+                (int) $_SESSION['user_id'],
+                'qr_customer_order_paid',
+                'Confirmed POS payment for QR order ' . $qrOrder['order_number'] . '; kitchen queue ' . $queueNumber . '.'
+            );
+            echo json_encode([
+                'success' => true,
+                'order_id' => (int) $qrOrderId,
+                'order_number' => (string) $qrOrder['order_number'],
+                'kitchen_queue_number' => $queueNumber,
+                'receipt_number' => $qrReceiptNumber,
+                'grand_total' => (float) $qrTransaction['amount'],
+            ]);
+            exit;
         }
 
         $itemsData = $data['items'] ?? null;
@@ -700,6 +842,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
             $receiptNumber
         ]);
 
+        $kitchenQueueNumber = $paymentStatus === 'paid'
+            ? assignKitchenQueueNumber($pdo, (int) $orderId)
+            : null;
+
         $pdo->commit();
         if ($discount['stored_type'] !== null) {
             logActivity(
@@ -712,6 +858,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         echo json_encode([
             'success' => true,
             'order_id' => $orderId,
+            'kitchen_queue_number' => $kitchenQueueNumber,
             'receipt_number' => $receiptNumber,
             'subtotal' => $subtotal,
             'discount_amount' => $discount['amount'],
@@ -732,19 +879,116 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
     exit;
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'search_online_order') {
+    header('Content-Type: application/json; charset=utf-8');
+    try {
+        $onlineOrderId = strtoupper(trim((string) ($_GET['order_number'] ?? '')));
+        if (strlen($onlineOrderId) < 3 || strlen($onlineOrderId) > 32 || !preg_match('/^[A-Z0-9-]+$/', $onlineOrderId)) {
+            throw new DomainException('Enter at least 3 characters from the Online Order ID.');
+        }
+
+        $searchStmt = $pdo->prepare("
+            SELECT o.order_id, o.order_number, o.customer_name, o.total_amount, o.created_at,
+                   t.payment_status, t.payment_method
+            FROM orders o
+            JOIN transactions t ON t.transaction_id = (
+                SELECT MAX(t2.transaction_id)
+                FROM transactions t2
+                WHERE t2.order_id = o.order_id
+            )
+            WHERE o.order_number LIKE ?
+              AND o.status = 'pending'
+              AND t.payment_method = 'cash'
+              AND t.payment_status = 'pending'
+            ORDER BY o.created_at ASC
+            LIMIT 20
+        ");
+        $searchStmt->execute(['%' . $onlineOrderId . '%']);
+        echo json_encode(['success' => true, 'orders' => $searchStmt->fetchAll()], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    } catch (DomainException $e) {
+        http_response_code(404);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    } catch (Throwable $e) {
+        error_log('Online order lookup failed: ' . $e->getMessage());
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => 'Unable to search orders right now.']);
+    }
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'load_qr_order') {
+    header('Content-Type: application/json; charset=utf-8');
+    try {
+        $orderId = filter_var($_GET['order_id'] ?? null, FILTER_VALIDATE_INT);
+        if (!$orderId || $orderId < 1) {
+            throw new DomainException('Select a valid QR order.');
+        }
+
+        $orderStmt = $pdo->prepare("
+            SELECT o.order_id, o.order_number, o.kitchen_queue_number, o.customer_name, o.total_amount, o.status,
+                   t.transaction_id, t.amount AS payment_amount, t.payment_method, t.payment_status
+            FROM orders o
+            JOIN transactions t ON t.transaction_id = (
+                SELECT MAX(t2.transaction_id)
+                FROM transactions t2
+                WHERE t2.order_id = o.order_id
+            )
+            WHERE o.order_id = ?
+              AND o.order_number IS NOT NULL
+              AND o.status = 'pending'
+              AND t.payment_method = 'cash'
+              AND t.payment_status = 'pending'
+            LIMIT 1
+        ");
+        $orderStmt->execute([(int) $orderId]);
+        $order = $orderStmt->fetch();
+        if (!$order) {
+            throw new DomainException('This QR order is no longer pending payment.');
+        }
+
+        $itemStmt = $pdo->prepare("
+            SELECT oi.product_id, oi.product_name, oi.quantity, oi.price, oi.size,
+                   oi.temperature, oi.sugar_level, oi.ice_level, oi.instructions,
+                   p.category_id, c.name AS category_name
+            FROM order_items oi
+            LEFT JOIN products p ON p.product_id = oi.product_id
+            LEFT JOIN categories c ON c.category_id = p.category_id
+            WHERE oi.order_id = ?
+            ORDER BY oi.order_item_id
+        ");
+        $itemStmt->execute([(int) $orderId]);
+        $order['items'] = $itemStmt->fetchAll();
+        if (!$order['items']) {
+            throw new RuntimeException('This QR order has no saved items.');
+        }
+
+        echo json_encode(['success' => true, 'order' => $order], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    } catch (DomainException $e) {
+        http_response_code(409);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    } catch (Throwable $e) {
+        error_log('QR order load failed: ' . $e->getMessage());
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => 'Unable to load this QR order right now.']);
+    }
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['action']) && $_GET['action'] === 'get_orders') {
     header('Content-Type: application/json');
     try {
         $stmt = $pdo->query("
-            SELECT o.order_id, o.customer_name, o.total_amount, o.status AS order_status,
+            SELECT o.order_id, o.order_number, o.kitchen_queue_number, o.customer_name, o.total_amount, o.status AS order_status,
+                   CASE WHEN o.order_number IS NULL THEN 'POS' ELSE 'QR' END AS order_source,
                    o.created_at, u.full_name AS cashier_name,
-                   t.receipt_number, t.payment_method, t.discount_type, t.discount_amount,
+                   t.receipt_number, t.payment_method, t.payment_status, t.discount_type, t.discount_amount,
                    COUNT(oi.order_item_id) AS item_count
             FROM orders o
             LEFT JOIN users u ON o.user_id = u.user_id
             LEFT JOIN transactions t ON o.order_id = t.order_id
             LEFT JOIN order_items oi ON o.order_id = oi.order_id
             WHERE o.status IN ('pending', 'preparing', 'ready')
+              AND t.payment_status = 'paid'
             GROUP BY o.order_id
             ORDER BY o.created_at DESC
             LIMIT 50
@@ -767,11 +1011,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         if (!$orderId || !in_array($status, $allowed)) {
             throw new Exception('Invalid parameters');
         }
-        requireMayaPaymentSettled($pdo, $orderId);
+        $pdo->beginTransaction();
+        $orderLock = $pdo->prepare("SELECT order_id FROM orders WHERE order_id = ? FOR UPDATE");
+        $orderLock->execute([$orderId]);
+        if (!$orderLock->fetchColumn()) {
+            throw new DomainException('Order not found.');
+        }
+        requireOrderPaymentSettled($pdo, $orderId);
+        assignKitchenQueueNumber($pdo, $orderId);
         $stmt = $pdo->prepare("UPDATE orders SET status = ? WHERE order_id = ?");
         $stmt->execute([$status, $orderId]);
+        $pdo->commit();
         echo json_encode(['success' => true]);
+    } catch (DomainException $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        http_response_code(409);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
     } catch (Exception $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
         echo json_encode(['success' => false, 'error' => $e->getMessage()]);
     }
     exit;
@@ -781,14 +1042,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['action']) && $_GET['act
     header('Content-Type: application/json');
     try {
         $stmt = $pdo->query("
-            SELECT o.order_id, o.customer_name, o.total_amount, o.status, o.created_at,
+            SELECT o.order_id, o.order_number, o.kitchen_queue_number, o.customer_name, o.total_amount, o.status, o.created_at,
                    u.full_name AS cashier_name,
                    t.receipt_number, t.payment_method, t.discount_type, t.discount_amount
             FROM orders o
             LEFT JOIN users u ON o.user_id = u.user_id
             LEFT JOIN transactions t ON o.order_id = t.order_id
             WHERE o.status = 'completed'
-              AND (t.transaction_id IS NULL OR t.payment_status = 'paid')
+              AND t.payment_status = 'paid'
             ORDER BY o.created_at DESC
             LIMIT 100
         ");
@@ -6618,6 +6879,119 @@ body.pos-page {
         transform: none;
     }
 }
+.pos-online-order-lookup {
+    margin: 10px 12px 0;
+    padding: 12px;
+    border: 1px solid rgba(105, 73, 48, 0.13);
+    border-radius: 13px;
+    background: rgba(255, 252, 246, 0.68);
+}
+.pos-online-order-lookup h2 {
+    margin: 0 0 9px;
+    color: #60442f;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+}
+.pos-online-order-lookup h2 i {
+    margin-right: 5px;
+    color: #8a633c;
+}
+.pos-qr-search-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    width: 100%;
+    padding: 9px;
+    border: 1px solid rgba(105, 73, 48, 0.17);
+    border-radius: 9px;
+    background: #fffaf2;
+    color: #60442f;
+    font: inherit;
+    font-size: 11px;
+    font-weight: 800;
+}
+.pos-qr-search-panel {
+    padding-top: 9px;
+}
+#onlineOrderLookupForm {
+    display: flex;
+    gap: 6px;
+}
+#onlineOrderNumber {
+    width: 100%;
+    min-width: 0;
+    padding: 8px 9px;
+    border: 1px solid rgba(105, 73, 48, 0.18);
+    border-radius: 9px;
+    background: #fffdf9;
+    color: #39281e;
+    font: inherit;
+    font-size: 11px;
+}
+#onlineOrderLookupForm button {
+    flex: 0 0 34px;
+    border: 0;
+    border-radius: 9px;
+    background: #624630;
+    color: #fffaf3;
+}
+.pos-online-order-result {
+    margin-top: 9px;
+    color: #60442f;
+    font-size: 10px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+.pos-online-order-result .online-order-items {
+    margin: 7px 0;
+    padding-left: 15px;
+}
+.pos-online-order-result .qr-order-result-card {
+    margin-top: 7px;
+    padding: 9px;
+    border: 1px solid rgba(105, 73, 48, 0.14);
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.72);
+}
+.pos-online-order-result .qr-order-result-card:first-child {
+    margin-top: 0;
+}
+.pos-online-order-result .online-order-confirm {
+    width: 100%;
+    margin-top: 5px;
+    padding: 8px;
+    border: 0;
+    border-radius: 8px;
+    background: #748e6d;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+}
+.pos-online-order-result .qr-order-load {
+    width: 100%;
+    margin-top: 6px;
+    padding: 7px;
+    border: 0;
+    border-radius: 8px;
+    background: #624630;
+    color: #fffaf3;
+    font-size: 10px;
+    font-weight: 700;
+}
+.pos-qr-order-banner {
+    margin: 10px 12px 0;
+    padding: 9px 11px;
+    border: 1px solid rgba(116, 142, 109, 0.3);
+    border-radius: 10px;
+    background: rgba(116, 142, 109, 0.1);
+    color: #536e4f;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.5;
+}
 </style>
 
 <div class="app-shell">
@@ -6751,6 +7125,21 @@ body.pos-page {
             <h3><i class="bi bi-cart3 me-2"></i>Order</h3>
             <span class="cart-count" id="cartCount">0</span>
         </div>
+        <section class="pos-online-order-lookup" aria-label="Search QR customer orders">
+            <button type="button" class="pos-qr-search-toggle" id="qrOrderSearchToggle" aria-expanded="false">
+                <i class="bi bi-qr-code-scan"></i> Search QR Order
+            </button>
+            <div class="pos-qr-search-panel" id="qrOrderSearchPanel" hidden>
+                <form id="onlineOrderLookupForm">
+                    <label class="visually-hidden" for="onlineOrderNumber">Online Order ID</label>
+                    <input id="onlineOrderNumber" type="text" maxlength="32" placeholder="Online Order ID" autocomplete="off" required>
+                    <button type="submit" aria-label="Search QR orders"><i class="bi bi-search"></i></button>
+                </form>
+                <div id="onlineOrderLookupResult" class="pos-online-order-result" role="status" aria-live="polite" hidden></div>
+            </div>
+            <input type="hidden" id="posCustomerPaymentCsrf" value="<?= htmlspecialchars((string) $_SESSION['pos_customer_payment_csrf'], ENT_QUOTES, 'UTF-8') ?>">
+        </section>
+        <div id="qrOrderCartBanner" class="pos-qr-order-banner" hidden></div>
         <div class="pos-cart-items" id="cartItems">
             <div class="cart-empty" id="cartEmpty">
                 <i class="bi bi-cup-hot"></i>
@@ -6763,7 +7152,7 @@ body.pos-page {
                 <span>Subtotal</span>
                 <span class="summary-val" id="subtotal">₱0.00</span>
             </div>
-            <div class="summary-row">
+            <div class="summary-row" id="taxSummaryRow">
                 <span>Tax (12%)</span>
                 <span class="summary-val" id="tax">₱0.00</span>
             </div>
@@ -7034,7 +7423,7 @@ body.pos-page {
                                 <div class="rsc-row"><span>Subtotal</span><span id="pmtSubtotal">₱0.00</span></div>
                                 <div class="rsc-row"><span>Discount</span><span id="pmtDiscount">₱0.00</span></div>
                                 <div class="rsc-row" id="pmtTaxExemptRow" style="display:none;"><span>VAT-exempt sales</span><span id="pmtTaxExempt">₱0.00</span></div>
-                                <div class="rsc-row"><span>VAT</span><span id="pmtTax">₱0.00</span></div>
+                                <div class="rsc-row" id="pmtVatRow"><span>VAT</span><span id="pmtTax">₱0.00</span></div>
                                 <div class="rsc-row rsc-grand-total"><span>Grand Total</span><span id="pmtGrandTotalDisplay">₱0.00</span></div>
                             </div>
                         </div>
@@ -7140,7 +7529,9 @@ body.pos-page {
                 <div class="success-title">Payment Successful</div>
                 <div class="success-divider"></div>
                 <div class="success-details">
+                    <div class="s-detail" id="sOnlineOrderRow" hidden><span class="s-label">Online Order ID</span><span class="s-value" id="sOnlineOrder">—</span></div>
                     <div class="s-detail"><span class="s-label">Receipt Number</span><span class="s-value" id="sReceipt">—</span></div>
+                    <div class="s-detail"><span class="s-label">Kitchen Queue ID</span><span class="s-value" id="sKitchenQueue">—</span></div>
                     <div class="s-detail"><span class="s-label">Transaction Date</span><span class="s-value" id="sDate">—</span></div>
                     <div class="s-detail s-detail-total"><span class="s-label">Grand Total</span><span class="s-value s-value-total" id="sTotal">₱0.00</span></div>
                 </div>
@@ -9357,12 +9748,361 @@ body.pos-page {
             flex: 0 0 auto;
         }
     }
+
+    body.pos-page .pos-sidebar .pos-sidebar-status {
+        padding: clamp(7px, 0.7vw, 10px) clamp(9px, 0.8vw, 12px);
+        border-radius: 12px;
+    }
+
+    body.pos-page .pos-sidebar .pos-sidebar-status-heading {
+        gap: 6px;
+        font-size: clamp(11px, 0.85vw, 13px);
+        font-weight: 600;
+        line-height: 1.25;
+    }
+
+    body.pos-page .pos-sidebar .pos-sidebar-status-heading strong {
+        font-size: clamp(10px, 0.8vw, 12px);
+        font-weight: 600;
+        line-height: 1.25;
+        white-space: nowrap;
+    }
+
+    body.pos-page .pos-sidebar .pos-sidebar-status-track {
+        height: 4px;
+        margin-top: 6px;
+    }
+
+    body.pos-page .pos-sidebar .pos-sidebar-status p {
+        margin-top: 5px;
+        font-size: clamp(9px, 0.72vw, 11px);
+        line-height: 1.35;
+    }
+
+    body.pos-page.dark-mode .pos-sidebar .pos-sidebar-status-track {
+        background: rgba(255, 255, 255, 0.1);
+    }
+
+    body.pos-page.dark-mode .pos-sidebar .pos-sidebar-status-track span {
+        background: linear-gradient(90deg, var(--app-accent), var(--app-accent-strong));
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar {
+        border-color: var(--app-border);
+        border-right-color: var(--app-border);
+        background: var(--app-surface);
+        box-shadow: none;
+        color: var(--app-text);
+        scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-brand {
+        border-bottom-color: var(--app-border);
+        background: transparent;
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-brand::before {
+        opacity: 0.16;
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-sidebar-footer {
+        border-top-color: var(--app-border);
+        background: transparent;
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-brand h1,
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-cashier-info .name {
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-brand p,
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-categories-label,
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-cashier-info .label,
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-cashier-info .time {
+        color: var(--app-muted);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-cashier {
+        border-top-color: var(--app-border);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-cashier-avatar {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-search-wrap .input-group {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-search-wrap .input-group:focus-within {
+        border-color: var(--app-accent);
+        box-shadow: 0 0 0 3px rgba(213, 139, 88, 0.16);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-search-wrap .input-group-text,
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-search-wrap .form-control {
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .pos-search-wrap .form-control::placeholder {
+        color: var(--app-muted);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .s-tab {
+        color: var(--app-text-soft);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .s-tab:hover,
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .s-tab.active {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .s-tab.active::before {
+        background: var(--app-accent);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .s-tab.active i {
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .cat-btn {
+        color: var(--app-text-soft);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .cat-btn > i {
+        color: var(--app-muted);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .cat-btn:hover {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .cat-btn:hover > i {
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .cat-btn.active {
+        border-color: var(--app-border);
+        background: linear-gradient(135deg, rgba(213, 139, 88, 0.22), rgba(213, 139, 88, 0.08));
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .cat-btn.active > i {
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .cat-btn.active::before {
+        background: var(--app-accent);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .cat-btn .cat-count {
+        border-color: var(--app-border);
+        background: rgba(255, 255, 255, 0.08);
+        color: var(--app-text-soft);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-sidebar .cat-btn.active .cat-count {
+        background: rgba(213, 139, 88, 0.2);
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-cart {
+        border-left-color: var(--app-border);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-cart-header,
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-cart-summary {
+        border-color: var(--app-border);
+        background: var(--app-surface);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-cart-header h3 i,
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-cart .cart-item-info .item-price,
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-cart-summary .summary-row.total .summary-val {
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-cart-header .cart-count {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-cart .cart-item-qty .qty-btn:hover,
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-cart .action-btn:hover {
+        border-color: var(--app-accent);
+        background: var(--app-accent);
+        color: #1a0f0a;
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-cart .cart-empty i {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-checkout-btn {
+        border-color: transparent;
+        background: linear-gradient(135deg, var(--app-accent), var(--app-accent-strong));
+        box-shadow: 0 8px 18px rgba(0, 0, 0, 0.35);
+        color: #1a0f0a;
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-checkout-btn:hover:not(:disabled) {
+        background: linear-gradient(135deg, var(--app-accent-strong), var(--app-accent));
+        box-shadow: 0 11px 22px rgba(0, 0, 0, 0.42);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-menu-header h2 i,
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-menu-header .count {
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #app-content .pos-wrapper .pos-menu-header .count {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+    }
+
+    body.pos-page.dark-mode #customizeModal .customize-header {
+        background: var(--app-surface-soft);
+    }
+
+    body.pos-page.dark-mode #customizeModal .customize-header .modal-title i,
+    body.pos-page.dark-mode #customizeModal .modal-product-summary .summary-info .cat-badge {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #customizeModal .customize-kicker,
+    body.pos-page.dark-mode #customizeModal .modal-product-summary .summary-info .base-price,
+    body.pos-page.dark-mode #customizeModal .os-row.os-total .os-val {
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #customizeModal .seg-group input:checked + label,
+    body.pos-page.dark-mode #customizeModal .addon-card.has-quantity {
+        border-color: var(--app-accent) !important;
+        background: linear-gradient(135deg, rgba(213, 139, 88, 0.24), rgba(213, 139, 88, 0.1)) !important;
+        color: var(--app-text) !important;
+    }
+
+    body.pos-page.dark-mode #customizeModal .addon-card:hover {
+        border-color: var(--app-accent) !important;
+        background: var(--app-surface-soft) !important;
+    }
+
+    body.pos-page.dark-mode #customizeModal .qty-control button:hover,
+    body.pos-page.dark-mode #customizeModal .addon-quantity-control button:hover:not(:disabled) {
+        background: var(--app-accent);
+        color: #1a0f0a;
+    }
+
+    body.pos-page.dark-mode #customizeModal .notes-area:focus {
+        border-color: var(--app-accent);
+        box-shadow: 0 0 0 3px rgba(213, 139, 88, 0.14);
+    }
+
+    body.pos-page.dark-mode #customizeModal .modal-btn-primary {
+        background: linear-gradient(135deg, var(--app-accent), var(--app-accent-strong));
+        box-shadow: 0 7px 16px rgba(0, 0, 0, 0.3);
+        color: #1a0f0a;
+    }
+
+    body.pos-page.dark-mode #customizeModal .modal-btn-primary:hover {
+        background: linear-gradient(135deg, var(--app-accent-strong), var(--app-accent));
+        box-shadow: 0 10px 20px rgba(0, 0, 0, 0.38);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root > .w-full > .relative.grid {
+        background-color: var(--app-surface-soft);
+        background-image: radial-gradient(80% 62% at 50% 42%, #2a211b 0%, #211a15 55%, #171310 100%);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), inset 0 0 0 1px var(--app-border), 0 30px 60px -30px rgba(0, 0, 0, 0.7);
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root > .w-full > .relative.grid > .relative {
+        background-color: transparent;
+        background-image: radial-gradient(80% 62% at 50% 42%, #33271f 0%, #241c17 58%, #171310 100%);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 0 0 1px var(--app-border), 0 30px 60px -30px rgba(0, 0, 0, 0.65);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root [role="radiogroup"] button {
+        color: var(--app-text-soft);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root [role="radiogroup"] button > span.absolute {
+        background-color: rgba(213, 139, 88, 0.16);
+        background-image: none;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 0 0 1px rgba(213, 139, 88, 0.32) !important;
+    }
+
+    body.pos-page.dark-mode #pos-pour-root [role="radiogroup"] button .truncate {
+        color: var(--app-text-soft);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root [role="radiogroup"] button .truncate + .truncate {
+        color: var(--app-muted);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root [role="radiogroup"] button:hover,
+    body.pos-page.dark-mode #pos-pour-root [role="radiogroup"] button[aria-checked="true"] {
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root [role="radiogroup"] button[aria-checked="true"] .truncate {
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root [role="radiogroup"] button[aria-checked="true"] .truncate + .truncate {
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root > .flex {
+        border-color: var(--app-border);
+        background: var(--app-surface-soft);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root > .flex p {
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root > .flex p + p {
+        color: var(--app-muted);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root .pos-pour-actions {
+        background: var(--app-surface);
+        box-shadow: inset 0 0 0 1px var(--app-border);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root .pos-pour-actions-name {
+        color: var(--app-text);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root .pos-pour-actions-price {
+        color: var(--app-accent-strong);
+    }
+
+    body.pos-page.dark-mode #pos-pour-root .pos-pour-add-btn {
+        background: linear-gradient(135deg, var(--app-accent), var(--app-accent-strong));
+        box-shadow: 0 8px 18px -10px rgba(0, 0, 0, 0.65);
+        color: #1a0f0a;
+    }
     </style>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU" crossorigin="anonymous"></script>
 <script>
 let cart = [];
+let loadedQrOrder = null;
 const availableDiscounts = <?php echo json_encode($posDiscounts, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
 const posCustomers = <?php echo json_encode($posCustomers, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
 let discountState = { type: 'none', promoCode: '' };
@@ -9711,12 +10451,17 @@ function openViewModal(index) {
 }
 
 function editCartItem(index) {
+    if (loadedQrOrder) return;
     const item = cart[index];
     if (!item) return;
     openCustomizationModal(item.id, item.name, item.basePrice || item.price, index);
 }
 
 function addToCart(id, name, price) {
+    if (loadedQrOrder) {
+        alert('Finish or start a new order before adding products to this QR customer order.');
+        return;
+    }
     const existing = cart.find(item => item.id === id);
     if (existing) {
         existing.qty++;
@@ -9734,11 +10479,13 @@ function addToCart(id, name, price) {
 }
 
 function removeFromCart(index) {
+    if (loadedQrOrder) return;
     cart.splice(index, 1);
     renderCart();
 }
 
 function updateQty(index, delta) {
+    if (loadedQrOrder) return;
     const item = cart[index];
     item.qty += delta;
     if (item.qty <= 0) {
@@ -9756,6 +10503,16 @@ function renderCart() {
 
     const totalItems = cart.reduce((sum, item) => sum + item.qty, 0);
     count.textContent = totalItems;
+    const qrBanner = document.getElementById('qrOrderCartBanner');
+    if (qrBanner) {
+        qrBanner.hidden = !loadedQrOrder;
+        qrBanner.textContent = loadedQrOrder
+            ? 'Online Order ID ' + loadedQrOrder.order_number
+                + ' · Payment ' + (loadedQrOrder.payment_status || 'pending')
+                + (loadedQrOrder.kitchen_queue_number ? ' · Kitchen Queue ID ' + loadedQrOrder.kitchen_queue_number : '')
+                + ' · Original order; no duplicate will be created.'
+            : '';
+    }
 
     if (cart.length === 0) {
         container.innerHTML = '<div class="cart-empty" id="cartEmpty"><i class="bi bi-cup-hot"></i><p>Your order is brewing</p><small>Choose a coffee to get started</small></div>';
@@ -9779,23 +10536,24 @@ function renderCart() {
             const addonCount = countAddonSelections(item.addons);
             if (addonCount) details.push('+' + addonCount + ' add-on' + (addonCount > 1 ? 's' : ''));
         }
+        if (item.instructions) details.push('Note: ' + item.instructions);
         html += `
             <div class="cart-item">
-                <button class="remove-btn" onclick="removeFromCart(${i})" title="Remove"><i class="bi bi-x"></i></button>
+                ${loadedQrOrder ? '' : `<button class="remove-btn" onclick="removeFromCart(${i})" title="Remove"><i class="bi bi-x"></i></button>`}
                 <div class="cart-item-info">
-                    <div class="item-name">${item.name}</div>
-                    <div class="item-price">₱${item.price.toFixed(2)} <span class="item-details">${details.join(' | ')}</span></div>
+                    <div class="item-name">${posEscape(item.name)}</div>
+                    <div class="item-price">₱${item.price.toFixed(2)} <span class="item-details">${posEscape(details.join(' | '))}</span></div>
                 </div>
                 <div class="cart-item-qty">
-                    <button class="qty-btn" onclick="updateQty(${i}, -1)">−</button>
+                    ${loadedQrOrder ? '' : `<button class="qty-btn" onclick="updateQty(${i}, -1)">−</button>`}
                     <span class="qty-val">${item.qty}</span>
-                    <button class="qty-btn" onclick="updateQty(${i}, 1)">+</button>
+                    ${loadedQrOrder ? '' : `<button class="qty-btn" onclick="updateQty(${i}, 1)">+</button>`}
                 </div>
                 <div class="cart-item-total">₱${lineTotal.toFixed(2)}</div>
-                <div class="cart-actions">
+                ${loadedQrOrder ? '' : `<div class="cart-actions">
                     <button class="action-btn" onclick="openViewModal(${i})" title="View Details"><i class="bi bi-eye"></i></button>
                     <button class="action-btn" onclick="editCartItem(${i})" title="Edit"><i class="bi bi-pencil-square"></i></button>
-                </div>
+                </div>`}
             </div>
         `;
     });
@@ -9805,13 +10563,15 @@ function renderCart() {
 }
 
 function updateSummary() {
-    const total = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
+    const itemSubtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
+    const total = loadedQrOrder ? Number(loadedQrOrder.total_amount) : itemSubtotal;
     const vatExclusive = total / 1.12;
     const tax = total - vatExclusive;
 
-    document.getElementById('subtotal').textContent = '₱' + total.toFixed(2);
+    document.getElementById('subtotal').textContent = '₱' + (loadedQrOrder ? itemSubtotal : total).toFixed(2);
     document.getElementById('tax').textContent = '₱' + tax.toFixed(2);
     document.getElementById('total').textContent = '₱' + total.toFixed(2);
+    document.getElementById('taxSummaryRow').hidden = !!loadedQrOrder;
 }
 
 function buildReviewCardHtml(item, i, getImgFn, sizeLbl, tempLbl, iceLbl) {
@@ -9827,9 +10587,10 @@ function buildReviewCardHtml(item, i, getImgFn, sizeLbl, tempLbl, iceLbl) {
             <div class="review-card-body">
                 <div class="review-card-img">${getImgFn(item.id)}</div>
                 <div class="review-card-info">
-                    <div class="review-card-name">${item.name}</div>
+                    <div class="review-card-name">${posEscape(item.name)}</div>
                     <div class="review-card-grid">
                         ${drinkDetails}
+                        ${item.instructions ? `<span class="rc-label">Special Instructions</span><span class="rc-value">${posEscape(item.instructions)}</span>` : ''}
                     </div>
                 </div>
             </div>
@@ -9837,10 +10598,10 @@ function buildReviewCardHtml(item, i, getImgFn, sizeLbl, tempLbl, iceLbl) {
                 <span class="rc-qty">Qty: ${item.qty}</span>
                 <span class="rc-price">₱${item.price.toFixed(2)} each</span>
                 <span class="rc-subtotal">₱${(item.price * item.qty).toFixed(2)}</span>
-                <span class="rc-actions">
+                ${loadedQrOrder ? '' : `<span class="rc-actions">
                     <button class="rc-btn rc-edit" onclick="editCartItem(${i}); reopenReviewModal = true;" title="Edit"><i class="bi bi-pencil-square"></i></button>
                     <button class="rc-btn rc-remove" onclick="removeFromCart(${i}); refreshReviewBody();" title="Remove"><i class="bi bi-trash3"></i></button>
-                </span>
+                </span>`}
             </div>
         </div>`;
 }
@@ -9910,6 +10671,14 @@ function calculateDiscountPreview() {
         selectionMode: 'none',
         selectionCode: '',
     };
+
+    if (loadedQrOrder) {
+        preview.subtotal = subtotal;
+        preview.grandTotal = Number(loadedQrOrder.total_amount);
+        preview.vat = 0;
+        preview.message = 'Original QR order total. Discounts cannot be changed at POS.';
+        return preview;
+    }
 
     if (discountState.type === 'none') {
         return preview;
@@ -10044,6 +10813,8 @@ function updateReviewTotals() {
     setText('reviewGrandTotal', formatMoney(preview.grandTotal));
     const taxExemptRow = document.getElementById('reviewTaxExemptRow');
     if (taxExemptRow) taxExemptRow.style.display = preview.taxExemptAmount > 0 ? 'flex' : 'none';
+    const vatRow = document.getElementById('reviewVatRow');
+    if (vatRow) vatRow.hidden = !!loadedQrOrder;
 
     const discountType = document.getElementById('discountType');
     if (discountType) discountType.value = discountState.type;
@@ -10071,6 +10842,9 @@ function updateReviewTotals() {
     }
 
     updateCustomerEligibilityMessage();
+    document.querySelectorAll('#reviewModalBody .review-section-card').forEach(section => {
+        section.hidden = !!loadedQrOrder;
+    });
     return preview;
 }
 
@@ -10120,10 +10894,12 @@ function renderReviewBody() {
                 <div class="card review-summary-card">
                     <div class="card-body">
                         <div class="rsc-header">Order Summary</div>
+                        ${loadedQrOrder ? `<div class="rsc-row"><span>Online Order ID</span><span>${posEscape(loadedQrOrder.order_number)}</span></div><div class="rsc-row"><span>Payment Status</span><span>${posEscape(loadedQrOrder.payment_status || 'pending')}</span></div>` : ''}
+                        ${loadedQrOrder?.customer_name ? `<div class="rsc-row"><span>Customer</span><span>${posEscape(loadedQrOrder.customer_name)}</span></div>` : ''}
                         <div class="rsc-row"><span>Subtotal</span><span id="reviewSubtotal">₱0.00</span></div>
                         <div class="rsc-row"><span>Discount</span><span id="reviewDiscountDisplay">₱0.00</span></div>
                         <div class="rsc-row" id="reviewTaxExemptRow" style="display:none;"><span>VAT-exempt sales</span><span id="reviewTaxExempt">₱0.00</span></div>
-                        <div class="rsc-row"><span>VAT</span><span id="reviewVat">₱0.00</span></div>
+                        <div class="rsc-row" id="reviewVatRow"><span>VAT</span><span id="reviewVat">₱0.00</span></div>
                         <div class="rsc-row rsc-grand-total"><span>Grand Total</span><span id="reviewGrandTotal">₱0.00</span></div>
                     </div>
                 </div>
@@ -10273,6 +11049,7 @@ document.getElementById('reviewProceedBtn').addEventListener('click', function()
     document.getElementById('pmtTaxExempt').textContent = '₱' + taxExempt.toFixed(2);
     document.getElementById('pmtTaxExemptRow').style.display = taxExempt > 0 ? 'flex' : 'none';
     document.getElementById('pmtTax').textContent = '₱' + tax.toFixed(2);
+    document.getElementById('pmtVatRow').hidden = !!loadedQrOrder;
     document.getElementById('pmtGrandTotal').textContent = '₱' + grandTotal.toFixed(2);
     document.getElementById('pmtGrandTotalDisplay').textContent = '₱' + grandTotal.toFixed(2);
     document.getElementById('cashReceived').value = '';
@@ -10374,7 +11151,14 @@ function showMayaQrPayment(result) {
             if (payment.payment_status === 'paid') {
                 clearInterval(mayaPaymentPollTimer);
                 mayaPaymentPollTimer = null;
+                if (loadedQrOrder) {
+                    loadedQrOrder.payment_status = 'paid';
+                    loadedQrOrder.kitchen_queue_number = payment.kitchen_queue_number || null;
+                    renderCart();
+                }
+                setSuccessOnlineOrder(loadedQrOrder ? loadedQrOrder.order_number : '');
                 document.getElementById('sReceipt').textContent = payment.receipt_number || result.receipt_number;
+                document.getElementById('sKitchenQueue').textContent = payment.kitchen_queue_number || '—';
                 document.getElementById('sDate').textContent = new Date().toLocaleString('en-PH');
                 document.getElementById('sTotal').textContent = formatMoney(payment.total);
                 showReceiptPreview(payment.order_id);
@@ -10437,6 +11221,12 @@ document.getElementById('receiptPreview').addEventListener('load', function() {
     document.getElementById('downloadReceiptBtn').disabled = false;
 });
 
+function setSuccessOnlineOrder(orderNumber) {
+    const row = document.getElementById('sOnlineOrderRow');
+    row.hidden = !orderNumber;
+    document.getElementById('sOnlineOrder').textContent = orderNumber || '—';
+}
+
 document.getElementById('processPaymentBtn').addEventListener('click', function() {
     const btn = this;
     btn.disabled = true;
@@ -10479,7 +11269,9 @@ document.getElementById('processPaymentBtn').addEventListener('click', function(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-            items: items,
+            items: loadedQrOrder ? [] : items,
+            customer_order_id: loadedQrOrder ? loadedQrOrder.order_id : null,
+            csrf_token: loadedQrOrder ? document.getElementById('posCustomerPaymentCsrf').value : null,
             customer_name: customerName,
             customer_id: selectedCustomer ? selectedCustomer.customer_id : null,
             walkin_discount_attested: !!document.getElementById('walkinDiscountAttested')?.checked,
@@ -10506,7 +11298,14 @@ document.getElementById('processPaymentBtn').addEventListener('click', function(
                 return;
             }
 
+            if (loadedQrOrder && result.order_number) {
+                loadedQrOrder.payment_status = 'paid';
+                loadedQrOrder.kitchen_queue_number = result.kitchen_queue_number || null;
+                renderCart();
+            }
+            setSuccessOnlineOrder(loadedQrOrder ? loadedQrOrder.order_number : '');
             document.getElementById('sReceipt').textContent = result.receipt_number || receiptNum;
+            document.getElementById('sKitchenQueue').textContent = result.kitchen_queue_number || '—';
             document.getElementById('sDate').textContent = dateStr;
             document.getElementById('sTotal').textContent = formatMoney(result.grand_total);
             showReceiptPreview(result.order_id);
@@ -10530,7 +11329,9 @@ document.getElementById('processPaymentBtn').addEventListener('click', function(
 
 document.getElementById('newOrderBtn').addEventListener('click', function() {
     cart = [];
+    loadedQrOrder = null;
     discountState = { type: 'none', promoCode: '' };
+    setSuccessOnlineOrder('');
     const receiptFrame = document.getElementById('receiptPreview');
     receiptFrame.removeAttribute('src');
     delete receiptFrame.dataset.orderId;
@@ -10630,6 +11431,10 @@ function renderOrders(orders) {
     orders.forEach(o => {
         const total = parseFloat(o.total_amount || 0).toFixed(2);
         const status = o.order_status || 'pending';
+        const queueNumber = o.kitchen_queue_number || ('KQ-' + String(o.order_id).padStart(3, '0'));
+        const onlineOrderLine = o.order_number
+            ? '<div class="queue-cashier"><strong>Online Order:</strong> ' + posEscape(o.order_number) + ' · QR customer order</div>'
+            : '<div class="queue-cashier"><strong>Source:</strong> POS order</div>';
         const nextStatuses = { pending: ['pending','preparing','ready','completed'], preparing: ['preparing','ready','completed'], ready: ['ready','completed'], completed: ['completed'] };
         const opts = nextStatuses[status] || [status];
         let selHtml = '<select class="queue-status-select" onchange="updateOrderStatus(' + o.order_id + ', this.value)" data-order="' + o.order_id + '">';
@@ -10639,13 +11444,14 @@ function renderOrders(orders) {
         selHtml += '</select>';
         html += '<div class="queue-card">'
             + '<div class="queue-card-header">'
-            + '<span class="queue-order-num">#' + o.order_id + '</span>'
+            + '<span class="queue-order-num">' + posEscape(queueNumber) + '</span>'
             + '<span class="queue-receipt">' + (o.receipt_number || '—') + '</span>'
             + '</div>'
             + '<div class="queue-card-body">'
             + '<span class="queue-customer"><i class="bi bi-person me-1"></i>' + (o.customer_name || 'Walk-in') + '</span>'
             + '<span class="queue-items">' + o.item_count + ' item' + (o.item_count > 1 ? 's' : '') + '</span>'
             + '</div>'
+            + onlineOrderLine
             + '<div class="queue-card-footer">'
             + '<span class="queue-total">₱' + total + '</span>'
             + '<span class="queue-status ' + statusClasses[status] + '">' + selHtml + '</span>'
@@ -10655,6 +11461,113 @@ function renderOrders(orders) {
     });
     container.innerHTML = html;
 }
+
+function posEscape(value) {
+    return String(value).replace(/[&<>"']/g, character => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    }[character]));
+}
+
+document.getElementById('qrOrderSearchToggle').addEventListener('click', function() {
+    const panel = document.getElementById('qrOrderSearchPanel');
+    const expanded = this.getAttribute('aria-expanded') === 'true';
+    this.setAttribute('aria-expanded', String(!expanded));
+    panel.hidden = expanded;
+    if (!expanded) document.getElementById('onlineOrderNumber').focus();
+});
+
+document.getElementById('onlineOrderLookupForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const orderNumber = document.getElementById('onlineOrderNumber').value.trim().toUpperCase();
+    const result = document.getElementById('onlineOrderLookupResult');
+    result.hidden = false;
+    result.textContent = 'Searching pending QR orders...';
+    try {
+        const response = await fetch(window.location.pathname + '?action=search_online_order&order_number=' + encodeURIComponent(orderNumber), {
+            headers: { 'Accept': 'application/json' }
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.error || 'Unable to find that customer order.');
+
+        if (!Array.isArray(data.orders) || data.orders.length === 0) {
+            result.textContent = 'No pending QR counter orders matched that Online Order ID.';
+            return;
+        }
+
+        result.innerHTML = data.orders.map(order => `
+            <article class="qr-order-result-card">
+                <div><strong>${posEscape(order.order_number)}</strong></div>
+                <div>${posEscape(order.customer_name || 'Customer')} · ₱${Number(order.total_amount).toFixed(2)}</div>
+                <div>Payment: ${posEscape(order.payment_status || 'pending')}</div>
+                <button type="button" class="qr-order-load" data-order-id="${Number(order.order_id)}">
+                    Load order into POS
+                </button>
+            </article>
+        `).join('');
+
+        result.querySelectorAll('.qr-order-load').forEach(button => {
+            button.addEventListener('click', async () => {
+                if (cart.length && !window.confirm('Replace the current POS cart with this saved QR order?')) return;
+                button.disabled = true;
+                button.textContent = 'Loading order...';
+                try {
+                    const loadResponse = await fetch(window.location.pathname + '?action=load_qr_order&order_id=' + encodeURIComponent(button.dataset.orderId), {
+                        headers: { 'Accept': 'application/json' }
+                    });
+                    const loaded = await loadResponse.json();
+                    if (!loadResponse.ok || !loaded.success) {
+                        throw new Error(loaded.error || 'Unable to load this QR order.');
+                    }
+
+                    const order = loaded.order;
+                    if (!order || !Array.isArray(order.items) || order.items.length === 0) {
+                        throw new Error('This QR order has no saved items.');
+                    }
+                    loadedQrOrder = {
+                        order_id: Number(order.order_id),
+                        order_number: String(order.order_number),
+                        customer_name: String(order.customer_name || 'Customer'),
+                        total_amount: Number(order.total_amount),
+                        payment_status: String(order.payment_status || 'pending'),
+                        kitchen_queue_number: order.kitchen_queue_number || null
+                    };
+                    cart = order.items.map(item => ({
+                        id: Number(item.product_id) || 0,
+                        categoryId: Number(item.category_id) || 0,
+                        name: String(item.product_name || 'Product'),
+                        isDrink: Boolean(item.size || item.temperature || item.sugar_level || item.ice_level),
+                        basePrice: Number(item.price) || 0,
+                        sizePrice: 0,
+                        addonTotal: 0,
+                        price: Number(item.price) || 0,
+                        qty: Number(item.quantity) || 1,
+                        size: String(item.size || '').toLowerCase(),
+                        temp: String(item.temperature || '').toLowerCase(),
+                        sugar: String(item.sugar_level || ''),
+                        ice: String(item.ice_level || '').toLowerCase(),
+                        instructions: String(item.instructions || ''),
+                        addons: []
+                    }));
+                    discountState = { type: 'none', promoCode: '' };
+                    renderCart();
+                    result.innerHTML = '<strong>Loaded ' + posEscape(order.order_number)
+                        + ' into the POS order panel.</strong><div>Review the saved items and continue through the usual payment flow.</div>';
+                } catch (error) {
+                    result.textContent = error.message || 'Unable to load this QR order.';
+                } finally {
+                    button.disabled = false;
+                    button.textContent = 'Load order into POS';
+                }
+            });
+        });
+    } catch (error) {
+        result.textContent = error.message || 'Unable to search orders right now.';
+    }
+});
 
 function updateOrderStatus(orderId, status) {
     fetch(window.location.pathname + '?action=update_status', {
@@ -10711,6 +11624,7 @@ function renderOrderHistory(orders) {
         const rec = o.receipt_number || '—';
         const cashier = o.cashier_name || 'Unknown';
         const customer = o.customer_name || 'Walk-in';
+        const kitchenQueueNumber = o.kitchen_queue_number || ('KQ-' + String(o.order_id).padStart(3, '0'));
 
         let itemsHtml = '';
         items.forEach(item => {
@@ -10741,12 +11655,13 @@ function renderOrderHistory(orders) {
             + '<div class="hist-header">'
             + '<div>'
             + '<span class="hist-order-num">#' + o.order_id + '</span>'
-            + '<span class="hist-queue-num">Q' + String(o.order_id).padStart(3, '0') + '</span>'
+            + '<span class="hist-queue-num">' + posEscape(kitchenQueueNumber) + '</span>'
             + '<span class="hist-receipt">' + rec + '</span>'
             + '</div>'
             + '<span class="hist-expand-icon"><i class="bi bi-chevron-down"></i></span>'
             + '</div>'
             + '<div class="hist-meta">'
+            + '<span>' + (o.order_number ? 'QR · Online Order: ' + posEscape(o.order_number) : 'POS order') + '</span>'
             + '<span><i class="bi bi-person me-1"></i>' + customer + '</span>'
             + '<span><i class="bi bi-person-badge me-1"></i>' + cashier + '</span>'
             + '<span><i class="bi bi-credit-card me-1"></i>' + pmt + '</span>'
@@ -10785,7 +11700,9 @@ function toggleHistCollapse(card) {
         return;
     }
 
+    setSuccessOnlineOrder(result.order_number || '');
     document.getElementById('sReceipt').textContent = result.receipt_number;
+    document.getElementById('sKitchenQueue').textContent = result.kitchen_queue_number || '—';
     document.getElementById('sDate').textContent = new Date().toLocaleString('en-PH');
     document.getElementById('sTotal').textContent = formatMoney(result.total);
     showReceiptPreview(result.order_id);

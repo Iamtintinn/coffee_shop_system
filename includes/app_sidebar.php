@@ -18,6 +18,7 @@ $isDiscounts = in_array($appCurrentPage, ['discounts.php', 'promo_codes.php'], t
 $isReports = in_array($appCurrentPage, ['daily_sales.php', 'monthly_sales.php', 'inventory_report.php', 'export.php'], true) || $appCurrentDir === 'reports';
 $isUsers = $appCurrentDir === 'users' && $appCurrentPage !== 'profile.php';
 $isProfile = $appCurrentPage === 'profile.php';
+$isQrMenu = $appCurrentDir === 'qr_menu';
 $isSettings = in_array($appCurrentPage, ['settings.php', 'backup.php', 'activity_logs.php'], true);
 
 $navDisplayName = $_SESSION['username'] ?? 'User';
@@ -112,6 +113,10 @@ $navLinkClass = static function (bool $active): string {
             <a href="<?= BASE_URL ?>/modules/users/profile.php" class="<?= $navLinkClass($isProfile) ?>" <?= $isProfile ? 'aria-current="page"' : '' ?>>
                 <?= app_icon('profile') ?>
                 <span class="app-nav-text">My Profile</span>
+            </a>
+            <a href="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php" class="<?= $navLinkClass($isQrMenu) ?>" <?= $isQrMenu ? 'aria-current="page"' : '' ?>>
+                <?= app_icon('qr') ?>
+                <span class="app-nav-text">QR Menu</span>
             </a>
             <a href="<?= BASE_URL ?>/modules/settings/settings.php" class="<?= $navLinkClass($isSettings) ?>" <?= $isSettings ? 'aria-current="page"' : '' ?>>
                 <?= app_icon('settings') ?>

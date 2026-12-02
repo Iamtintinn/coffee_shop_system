@@ -162,7 +162,11 @@ CREATE TABLE customers (
 
 CREATE TABLE orders (
     order_id     INT           AUTO_INCREMENT PRIMARY KEY,
+    order_number VARCHAR(32)   DEFAULT NULL UNIQUE,
+    kitchen_queue_number VARCHAR(16) DEFAULT NULL UNIQUE,
     customer_name VARCHAR(100) DEFAULT 'Walk-in Customer',
+    customer_phone VARCHAR(20) DEFAULT NULL,
+    order_notes  TEXT          DEFAULT NULL,
     customer_id  INT           DEFAULT NULL,
     user_id      INT           DEFAULT NULL,
     total_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
@@ -189,7 +193,7 @@ CREATE TABLE transactions (
     transaction_id INT           AUTO_INCREMENT PRIMARY KEY,
     order_id       INT           NOT NULL,
     amount         DECIMAL(10,2) NOT NULL,
-    payment_method ENUM('cash', 'card', 'gcash', 'qrph', 'maya') NOT NULL DEFAULT 'cash',
+    payment_method ENUM('cash', 'card', 'gcash', 'qrph', 'maya', 'bank_payment') NOT NULL DEFAULT 'cash',
     payment_status ENUM('pending', 'paid', 'failed') NOT NULL DEFAULT 'paid',
     maya_return_token_hash CHAR(64) DEFAULT NULL,
     created_at     TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,

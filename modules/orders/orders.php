@@ -4,7 +4,14 @@ require_once __DIR__ . '/../../config/constants.php';
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/auth.php';
+require_once __DIR__ . '/../../includes/order_queue.php';
 requireLogin();
+
+$orderPaymentCsrf = $_SESSION['order_payment_csrf'] ?? '';
+if (!is_string($orderPaymentCsrf) || strlen($orderPaymentCsrf) !== 64) {
+    $orderPaymentCsrf = bin2hex(random_bytes(32));
+    $_SESSION['order_payment_csrf'] = $orderPaymentCsrf;
+}
 
 $orderStatusOptions = [
     'pending' => 'Pending',
@@ -20,7 +27,82 @@ $paymentOptions = [
     'gcash' => 'GCash (legacy)',
     'qrph' => 'QRPh',
     'maya' => 'Maya',
+    'bank_payment' => 'Bank Payment (temporary/manual)',
 ];
+
+if (($_GET['action'] ?? '') === 'confirm_counter_payment' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    header('Content-Type: application/json; charset=utf-8');
+    $request = json_decode((string) file_get_contents('php://input'), true);
+    $csrfToken = is_array($request) && is_string($request['csrf_token'] ?? null) ? $request['csrf_token'] : '';
+    $orderId = is_array($request) ? filter_var($request['order_id'] ?? null, FILTER_VALIDATE_INT) : false;
+
+    if (!in_array((string) ($_SESSION['role'] ?? ''), ['admin', 'manager', 'cashier'], true)) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'You are not allowed to confirm counter payments.']);
+        exit;
+    }
+    if (!hash_equals($orderPaymentCsrf, $csrfToken) || $orderId === false || $orderId < 1) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => 'Invalid payment confirmation request. Refresh the Orders page and try again.']);
+        exit;
+    }
+
+    try {
+        $pdo->beginTransaction();
+        $orderStmt = $pdo->prepare("SELECT order_number, status FROM orders WHERE order_id = ? AND order_number IS NOT NULL FOR UPDATE");
+        $orderStmt->execute([$orderId]);
+        $customerOrder = $orderStmt->fetch();
+        $orderNumber = $customerOrder['order_number'] ?? false;
+        $transactionStmt = $pdo->prepare("
+            SELECT transaction_id, amount, payment_method, payment_status
+            FROM transactions
+            WHERE order_id = ?
+            ORDER BY transaction_id DESC
+            LIMIT 1
+            FOR UPDATE
+        ");
+        $transactionStmt->execute([$orderId]);
+        $transaction = $transactionStmt->fetch();
+
+        if ($orderNumber === false || !$customerOrder || $customerOrder['status'] !== 'pending'
+            || !$transaction || $transaction['payment_method'] !== 'cash' || $transaction['payment_status'] !== 'pending') {
+            throw new DomainException('This customer order is not awaiting counter payment.');
+        }
+
+        $updatePayment = $pdo->prepare("
+            UPDATE transactions
+            SET payment_status = 'paid', cash_received = amount, change_due = 0, reference_number = ?
+            WHERE transaction_id = ? AND payment_status = 'pending'
+        ");
+        $updatePayment->execute([$orderNumber, $transaction['transaction_id']]);
+        if ($updatePayment->rowCount() !== 1) {
+            throw new DomainException('This payment has already been processed.');
+        }
+        $queueNumber = assignKitchenQueueNumber($pdo, (int) $orderId);
+        logActivity(
+            $pdo,
+            (int) $_SESSION['user_id'],
+            'customer_order_payment_received',
+            'Confirmed counter payment for customer order ' . $orderNumber . '; kitchen queue ' . $queueNumber . '.'
+        );
+        $pdo->commit();
+        echo json_encode(['success' => true, 'order_number' => $orderNumber, 'kitchen_queue_number' => $queueNumber]);
+    } catch (DomainException $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        http_response_code(409);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log('Counter payment confirmation failed: ' . $e->getMessage());
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => 'Unable to confirm payment right now.']);
+    }
+    exit;
+}
 
 function orderDisplayDate(?string $date, bool $includeTime = true): string
 {
@@ -47,10 +129,11 @@ if (($_GET['action'] ?? '') === 'get_order_details') {
 
     try {
         $stmt = $pdo->prepare("
-            SELECT o.order_id, o.customer_name, o.user_id, o.total_amount, o.status,
+            SELECT o.order_id, o.order_number, o.customer_name, o.customer_phone, o.order_notes,
+                   o.user_id, o.total_amount, o.status,
                    o.created_at, o.updated_at,
                    u.full_name AS cashier_name,
-                   t.transaction_id, t.amount AS paid_amount, t.payment_method,
+                   t.transaction_id, t.amount AS paid_amount, t.payment_method, t.payment_status,
                    t.reference_number, t.cash_received, t.change_due,
                    t.discount_type, t.discount_amount, t.receipt_number,
                    t.created_at AS paid_at
@@ -173,8 +256,8 @@ $params = [];
 
 if ($search !== '') {
     $like = '%' . $search . '%';
-    $where[] = "(CAST(o.order_id AS CHAR) LIKE ? OR o.customer_name LIKE ? OR u.full_name LIKE ? OR t.receipt_number LIKE ? OR t.reference_number LIKE ?)";
-    array_push($params, $like, $like, $like, $like, $like);
+    $where[] = "(CAST(o.order_id AS CHAR) LIKE ? OR o.order_number LIKE ? OR o.customer_name LIKE ? OR u.full_name LIKE ? OR t.receipt_number LIKE ? OR t.reference_number LIKE ?)";
+    array_push($params, $like, $like, $like, $like, $like, $like);
 }
 
 if ($statusFilter !== '') {
@@ -203,14 +286,15 @@ $ordersError = '';
 
 try {
     $stmt = $pdo->prepare("
-        SELECT o.order_id, o.customer_name, o.total_amount, o.status,
+        SELECT o.order_id, o.order_number, o.kitchen_queue_number, o.customer_name, o.customer_phone,
+               o.order_notes, o.user_id, o.total_amount, o.status,
                o.created_at, o.updated_at,
                u.full_name AS cashier_name,
                COALESCE(oi.item_count, 0) AS item_count,
                COALESCE(oi.total_quantity, 0) AS total_quantity,
                t.transaction_id, t.amount AS paid_amount, t.payment_method,
                t.receipt_number, t.reference_number, t.discount_type,
-               t.discount_amount, t.created_at AS paid_at
+               t.discount_amount, t.payment_status, t.created_at AS paid_at
         FROM orders o
         LEFT JOIN users u ON u.user_id = o.user_id
         LEFT JOIN (
@@ -224,8 +308,6 @@ try {
             INNER JOIN (
                 SELECT order_id, MAX(transaction_id) AS transaction_id
                 FROM transactions
-                WHERE amount > 0
-                  AND payment_status = 'paid'
                 GROUP BY order_id
             ) latest ON latest.transaction_id = t1.transaction_id
         ) t ON t.order_id = o.order_id
@@ -359,7 +441,7 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
         <?php if (empty($orders) && $hasFilters): ?>
             <p class="empty-state">No orders match your search or filters. <a href="<?= BASE_URL ?>/modules/orders/orders.php" class="order-clear-link">Clear filters</a></p>
         <?php elseif (empty($orders)): ?>
-            <p class="empty-state">No customer transactions yet. Orders created in the POS will appear here.</p>
+            <p class="empty-state">No customer transactions yet. Orders created in the POS or customer menu will appear here.</p>
         <?php else: ?>
             <div class="orders-table-wrap">
                 <table class="table orders-table">
@@ -382,20 +464,23 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                             $statusLabel = $orderStatusOptions[$status] ?? ucfirst($status);
                             $isCancelled = $status === 'cancelled';
                             $paymentMethod = (string) ($order['payment_method'] ?? '');
-                            $paymentLabel = $paymentOptions[$paymentMethod] ?? '—';
+                            $isCustomerOrder = !empty($order['order_number']);
+                            $paymentLabel = $isCustomerOrder && $paymentMethod === 'cash'
+                                ? 'Pay at Counter'
+                                : ($paymentOptions[$paymentMethod] ?? '—');
                             $paidAmount = $order['paid_amount'] !== null ? (float) $order['paid_amount'] : null;
-                            $hasPayment = !$isCancelled && $paidAmount !== null && $paidAmount > 0;
+                            $hasPayment = !$isCancelled && $order['payment_status'] === 'paid' && $paidAmount !== null && $paidAmount > 0;
                             $itemCount = (int) $order['item_count'];
                             $totalQuantity = (int) $order['total_quantity'];
                             ?>
                             <tr>
                                 <td>
                                     <div class="order-id">#<?= (int) $order['order_id'] ?></div>
-                                    <div class="order-meta"><?= !empty($order['receipt_number']) ? htmlspecialchars($order['receipt_number']) : 'No receipt' ?></div>
+                                    <div class="order-meta"><?= !empty($order['order_number']) ? htmlspecialchars($order['order_number']) : (!empty($order['receipt_number']) ? htmlspecialchars($order['receipt_number']) : 'No receipt') ?></div>
                                 </td>
                                 <td>
                                     <div class="order-customer"><?= htmlspecialchars($order['customer_name'] ?: 'Walk-in Customer') ?></div>
-                                    <div class="order-meta">Cashier: <?= !empty($order['cashier_name']) ? htmlspecialchars($order['cashier_name']) : '—' ?></div>
+                                    <div class="order-meta"><?= $isCustomerOrder ? 'Customer order' : 'Cashier: ' . (!empty($order['cashier_name']) ? htmlspecialchars($order['cashier_name']) : '—') ?></div>
                                 </td>
                                 <td>
                                     <div class="order-items-count"><?= $itemCount ?> item<?= $itemCount === 1 ? '' : 's' ?></div>
@@ -410,8 +495,11 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                                     <?php elseif ($hasPayment): ?>
                                         <span class="badge badge-<?= htmlspecialchars($paymentMethod) ?>"><?= htmlspecialchars($paymentLabel) ?></span>
                                         <div class="order-payment-amount">₱<?= number_format($paidAmount, 2) ?></div>
+                                    <?php elseif ($order['payment_status'] === 'pending'): ?>
+                                        <span class="badge badge-inactive">Pending payment</span>
+                                        <div class="order-payment-amount"><?= htmlspecialchars($paymentLabel) ?> · ₱<?= number_format((float) $order['total_amount'], 2) ?> due</div>
                                     <?php else: ?>
-                                        <span class="badge badge-inactive">Unpaid</span>
+                                        <span class="badge badge-inactive"><?= htmlspecialchars(ucfirst((string) ($order['payment_status'] ?? 'Unpaid'))) ?></span>
                                     <?php endif; ?>
                                 </td>
                                 <td>
@@ -463,6 +551,8 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
     var detailsUrl = <?= json_encode(BASE_URL . '/modules/orders/orders.php') ?>;
     var statusLabels = <?= json_encode($orderStatusOptions) ?>;
     var paymentLabels = <?= json_encode($paymentOptions) ?>;
+    var paymentCsrfToken = <?= json_encode($orderPaymentCsrf) ?>;
+    var canConfirmCounterPayment = <?= in_array((string) ($_SESSION['role'] ?? ''), ['admin', 'manager', 'cashier'], true) ? 'true' : 'false' ?>;
     var statusClasses = {
         pending: 'pending',
         preparing: 'preparing',
@@ -530,24 +620,34 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
         var statusClass = statusClasses[status] || 'pending';
         var isCancelled = status === 'cancelled';
         var paymentMethod = order.payment_method || '';
+        var isCustomerOrder = Boolean(order.order_number);
+        var paymentLabel = isCustomerOrder && paymentMethod === 'cash'
+            ? 'Pay at Counter'
+            : (paymentLabels[paymentMethod] || paymentMethod);
         var paidAmount = order.paid_amount !== null && order.paid_amount !== '' ? parseFloat(order.paid_amount) : null;
         var itemCount = (order.items || []).length;
 
         var paymentRows = detailRow('Order Total', formatCurrency(order.total_amount));
         if (isCancelled) {
             paymentRows += detailRow('Payment Status', '<span class="badge badge-inactive">Voided</span>');
-        } else if (paidAmount !== null && !isNaN(paidAmount) && paidAmount > 0) {
+        } else if (order.payment_status === 'paid' && paidAmount !== null && !isNaN(paidAmount) && paidAmount > 0) {
             paymentRows += detailRow('Amount Paid', formatCurrency(paidAmount));
+        } else if (order.payment_status === 'pending') {
+            paymentRows += detailRow('Payment Status', '<span class="badge badge-inactive">Pending payment</span>');
         } else {
-            paymentRows += detailRow('Payment Status', '<span class="badge badge-inactive">Unpaid</span>');
+            paymentRows += detailRow('Payment Status', '<span class="badge badge-inactive">' + escapeHtml(order.payment_status || 'Unpaid') + '</span>');
         }
 
         if (paymentMethod) {
-            paymentRows += detailRow('Payment Method', escapeHtml(paymentLabels[paymentMethod] || paymentMethod));
+            paymentRows += detailRow('Payment Method', escapeHtml(paymentLabel));
         }
 
-        if (order.receipt_number) {
-            paymentRows += detailRow('Receipt Number', escapeHtml(order.receipt_number));
+        if (order.order_number || order.receipt_number) {
+            paymentRows += detailRow(order.order_number ? 'Online Order ID' : 'Receipt Number', escapeHtml(order.order_number || order.receipt_number));
+        }
+
+        if (order.kitchen_queue_number) {
+            paymentRows += detailRow('Kitchen Queue ID', escapeHtml(order.kitchen_queue_number));
         }
 
         if (order.reference_number) {
@@ -613,31 +713,70 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
         if (isCancelled) {
             notes += '<p class="order-detail-note">This order is cancelled and excluded from sales totals.</p>';
         }
-        if (!isCancelled && (paidAmount === null || isNaN(paidAmount) || paidAmount <= 0)) {
+        if (!isCancelled && !order.transaction_id) {
             notes += '<p class="order-detail-note">No payment transaction was recorded for this order.</p>';
+        } else if (!isCancelled && order.payment_status === 'pending' && paymentMethod === 'cash') {
+            notes += '<p class="order-detail-note">Customer order is awaiting payment at the counter.</p>';
         }
 
         body.innerHTML = '<div class="order-detail-top">'
             + '<div>'
-            + '<div class="order-detail-title">Order #' + escapeHtml(order.order_id) + '</div>'
+            + '<div class="order-detail-title">Order ' + escapeHtml(order.order_number || ('#' + order.order_id)) + '</div>'
             + '<div class="order-detail-sub">' + escapeHtml(order.customer_name || 'Walk-in Customer') + ' • ' + formatDate(order.created_at) + '</div>'
             + '</div>'
             + '<span class="order-status order-status-' + statusClass + '">' + escapeHtml(statusLabel) + '</span>'
             + '</div>'
             + '<div class="order-detail-grid">'
-            + detailRow('Cashier', escapeHtml(order.cashier_name || '—'))
+            + detailRow('Customer Contact', escapeHtml(order.customer_phone || '—'))
+            + detailRow('Cashier', escapeHtml(isCustomerOrder ? 'Customer order' : (order.cashier_name || '—')))
             + detailRow('Items', escapeHtml(itemCount + ' line' + (itemCount === 1 ? '' : 's')))
             + detailRow('Last Updated', formatDate(order.updated_at))
-            + detailRow('Paid At', order.paid_at ? formatDate(order.paid_at) : '—')
+            + detailRow('Paid At', order.payment_status === 'paid' && order.paid_at ? formatDate(order.paid_at) : '—')
             + paymentRows
             + '</div>'
             + '<div class="order-detail-section">'
             + '<h3>Order Items</h3>'
             + '<div class="order-detail-items">' + itemsHtml + '</div>'
             + '</div>'
+            + (order.order_notes ? '<div class="order-detail-note"><strong>Order note:</strong> ' + escapeHtml(order.order_notes) + '</div>' : '')
             + '<div class="order-detail-total"><span>Order Total</span><strong>' + formatCurrency(order.total_amount) + '</strong></div>'
-            + notes;
+            + notes
+            + (canConfirmCounterPayment && isCustomerOrder && status === 'pending' && paymentMethod === 'cash' && order.payment_status === 'pending'
+                ? '<button type="button" class="btn-primary order-payment-confirm" data-confirm-counter-payment="' + escapeHtml(order.order_id) + '">Confirm cash received</button>'
+                : '');
     };
+
+    body.addEventListener('click', async function (event) {
+        var button = event.target.closest('[data-confirm-counter-payment]');
+        if (!button || !canConfirmCounterPayment) {
+            return;
+        }
+        if (!window.confirm('Confirm that the cashier has received the full payment for this order?')) {
+            return;
+        }
+
+        button.disabled = true;
+        try {
+            var response = await fetch(detailsUrl + '?action=confirm_counter_payment', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: JSON.stringify({
+                    order_id: Number(button.dataset.confirmCounterPayment),
+                    csrf_token: paymentCsrfToken
+                })
+            });
+            var result = await response.json();
+            if (!response.ok || !result.success) {
+                throw new Error(result.error || 'Unable to confirm cash payment.');
+            }
+            window.alert('Payment confirmed. Kitchen Queue ID: ' + result.kitchen_queue_number);
+            window.location.reload();
+        } catch (error) {
+            window.alert(error.message || 'Unable to confirm cash payment.');
+            button.disabled = false;
+        }
+    });
 
     modal.querySelectorAll('[data-close-order-modal]').forEach(function (button) {
         button.addEventListener('click', closeModal);

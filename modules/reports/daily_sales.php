@@ -431,6 +431,7 @@ function paymentLabel(string $method): string
         'gcash' => 'GCash',
         'qrph' => 'QRPh',
         'maya' => 'Maya',
+        'bank_payment' => 'Bank Payment (temporary/manual)',
         'ewallet' => 'E-Wallet',
     ];
 
@@ -447,6 +448,7 @@ function paymentBadgeClass(string $method): string
         'gcash' => 'badge-gcash',
         'qrph' => 'badge-gcash',
         'maya' => 'badge-maya',
+        'bank_payment' => 'badge-inactive',
     ];
 
     return $classes[strtolower($method)] ?? 'badge-inactive';
@@ -510,7 +512,7 @@ $comparisonLabel = $range['days'] === 1 ? 'vs previous day' : 'vs previous perio
 
 $search = reportRequestString($_GET, 'q');
 $paymentFilter = reportRequestString($_GET, 'payment');
-if (!in_array($paymentFilter, ['cash', 'card', 'gcash', 'qrph', 'maya'], true)) {
+if (!in_array($paymentFilter, ['cash', 'card', 'gcash', 'qrph', 'maya', 'bank_payment'], true)) {
     $paymentFilter = '';
 }
 
@@ -812,7 +814,7 @@ require_once __DIR__ . '/../../includes/dashboard_header.php';
                 <label for="payment">Payment Method</label>
                 <select id="payment" name="payment">
                     <option value="">All Methods</option>
-                    <?php foreach (['cash' => 'Cash', 'card' => 'Card', 'gcash' => 'GCash (legacy)', 'qrph' => 'QRPh', 'maya' => 'Maya'] as $value => $label): ?>
+                    <?php foreach (['cash' => 'Cash', 'card' => 'Card', 'gcash' => 'GCash (legacy)', 'qrph' => 'QRPh', 'maya' => 'Maya', 'bank_payment' => 'Bank Payment (temporary/manual)'] as $value => $label): ?>
                         <option value="<?= htmlspecialchars($value) ?>" <?= $paymentFilter === $value ? 'selected' : '' ?>><?= htmlspecialchars($label) ?></option>
                     <?php endforeach; ?>
                 </select>

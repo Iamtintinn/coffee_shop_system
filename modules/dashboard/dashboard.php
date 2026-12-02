@@ -3239,6 +3239,30 @@ body.dashboard-page.dark-mode .dash-panel-icon--sage {
     color: #b4cf98;
 }
 
+body.dashboard-page.dark-mode .dash-rank:not(.first) {
+    background: #3a2b22;
+    color: #d8c5b3;
+}
+
+body.dashboard-page.dark-mode .dash-status-card.success {
+    color: var(--dash-ink);
+}
+
+body.dashboard-page.dark-mode .dash-status-card.success .dash-status-icon {
+    background: rgba(106, 139, 77, 0.22);
+    color: #b4cf98;
+}
+
+body.dashboard-page.dark-mode.app-shell-page .app-nav-link.active {
+    background: linear-gradient(135deg, rgba(93, 145, 71, 0.3), rgba(49, 95, 44, 0.18));
+    color: #dceccf;
+    box-shadow: inset 0 0 0 1px rgba(183, 220, 174, 0.22);
+}
+
+body.dashboard-page.dark-mode.app-shell-page .app-nav-link.active .app-icon {
+    color: #b7dcae;
+}
+
 </style>
 
 <div class="dash-wrap">

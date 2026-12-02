@@ -119,3 +119,73 @@ function mayaApiRequest(string $method, string $path, ?array $payload = null, bo
 
     return $response;
 }
+
+function refreshMayaPaymentStatus(PDO $pdo, array $transaction): string
+{
+    $payment = mayaApiRequest(
+        'GET',
+        '/payments/v1/payments/' . rawurlencode((string) $transaction['payment_id'])
+    );
+    if (
+        isset($payment['id'])
+        && !hash_equals((string) $transaction['payment_id'], (string) $payment['id'])
+    ) {
+        throw new RuntimeException('Maya returned a payment that does not match this order.');
+    }
+
+    $paymentAmount = $payment['totalAmount']['value']
+        ?? $payment['amount']['value']
+        ?? $payment['amount']
+        ?? null;
+    if (
+        is_numeric($paymentAmount)
+        && round((float) $paymentAmount, 2) !== round((float) $transaction['amount'], 2)
+    ) {
+        throw new RuntimeException('Maya returned payment details that do not match this order.');
+    }
+    if (
+        isset($payment['requestReferenceNumber'])
+        && !hash_equals((string) $transaction['receipt_number'], (string) $payment['requestReferenceNumber'])
+    ) {
+        throw new RuntimeException('Maya returned payment details that do not match this order.');
+    }
+    if (isset($payment['currency']) && strtoupper((string) $payment['currency']) !== 'PHP') {
+        throw new RuntimeException('Maya returned payment details that do not match this order.');
+    }
+
+    $paymentStatus = strtoupper((string) ($payment['status'] ?? $payment['paymentStatus'] ?? ''));
+    if ($paymentStatus === 'PAYMENT_SUCCESS' || ($payment['isPaid'] ?? false) === true) {
+        require_once __DIR__ . '/../includes/order_queue.php';
+        $pdo->beginTransaction();
+        try {
+            $update = $pdo->prepare("UPDATE transactions SET payment_status = 'paid' WHERE transaction_id = ? AND payment_status = 'pending'");
+            $update->execute([(int) $transaction['transaction_id']]);
+            assignKitchenQueueNumber($pdo, (int) $transaction['order_id']);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+        return 'paid';
+    }
+    if (in_array($paymentStatus, ['PAYMENT_FAILED', 'PAYMENT_EXPIRED', 'PAYMENT_CANCELLED', 'AUTH_FAILED'], true)) {
+        $pdo->beginTransaction();
+        try {
+            $update = $pdo->prepare("UPDATE transactions SET payment_status = 'failed' WHERE transaction_id = ? AND payment_status = 'pending'");
+            $update->execute([(int) $transaction['transaction_id']]);
+            $cancelOrder = $pdo->prepare("UPDATE orders SET status = 'cancelled' WHERE order_id = ? AND status = 'pending'");
+            $cancelOrder->execute([(int) $transaction['order_id']]);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+        return 'failed';
+    }
+
+    return 'pending';
+}

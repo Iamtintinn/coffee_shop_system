@@ -16,6 +16,7 @@ $appSectionLabels = [
     'discounts' => 'Discounts',
     'reports' => 'Reports',
     'users' => 'Administration',
+    'qr_menu' => 'Administration',
     'settings' => 'Administration',
 ];
 $appSectionLabel = $appSectionLabels[$appCurrentDir] ?? 'Workspace';

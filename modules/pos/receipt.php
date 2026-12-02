@@ -41,7 +41,7 @@ foreach ($items as &$item) {
 }
 unset($item);
 
-$queueNum = str_pad($orderId, 3, '0', STR_PAD_LEFT);
+$queueNum = (string) ($order['kitchen_queue_number'] ?? '');
 $shopName = 'Brew & Bean';
 $shopAddress = '123 Coffee Lane, Groundsville';
 $shopContact = '(02) 1234-5678';
@@ -244,10 +244,12 @@ body {
 
 <hr class="divider">
 
+<?php if ($queueNum !== ''): ?>
 <div class="queue-section">
-    <div class="queue-label">Queue No.</div>
-    <div class="queue-number"><?php echo $queueNum; ?></div>
+    <div class="queue-label">Kitchen Queue ID</div>
+    <div class="queue-number"><?php echo htmlspecialchars($queueNum, ENT_QUOTES, 'UTF-8'); ?></div>
 </div>
+<?php endif; ?>
 
 <hr class="divider">
 
@@ -255,6 +257,12 @@ body {
     <span class="info-label">Receipt No:</span>
     <span class="info-value"><?php echo htmlspecialchars($receiptNum); ?></span>
 </div>
+<?php if (!empty($order['order_number'])): ?>
+<div class="info-row">
+    <span class="info-label">Online Order ID:</span>
+    <span class="info-value"><?php echo htmlspecialchars((string) $order['order_number'], ENT_QUOTES, 'UTF-8'); ?></span>
+</div>
+<?php endif; ?>
 <div class="info-row">
     <span class="info-label">Date:</span>
     <span class="info-value"><?php echo htmlspecialchars($dt); ?></span>
@@ -345,7 +353,7 @@ body {
 
 <div class="footer">
     <div class="thank-you">Thank you for your order!</div>
-    <div>Please wait until your queue number is called.</div>
+    <div><?php echo $queueNum !== '' ? 'Please watch for your Kitchen Queue ID when your order is ready.' : 'Thank you for visiting Brew & Bean.'; ?></div>
     <div style="margin-top:6px;font-size:9px;color:#aaa;">#<?php echo htmlspecialchars($receiptNum); ?></div>
 </div>
 

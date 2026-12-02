@@ -4,20 +4,21 @@ require_once __DIR__ . '/../../config/constants.php';
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/auth.php';
+require_once __DIR__ . '/../../includes/order_queue.php';
 requireLogin();
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['action']) && $_GET['action'] === 'get_kitchen_orders') {
     header('Content-Type: application/json');
     try {
         $stmt = $pdo->query("
-            SELECT o.order_id, o.customer_name, o.total_amount, o.status, o.created_at,
+            SELECT o.order_id, o.order_number, o.kitchen_queue_number, o.customer_name, o.total_amount, o.status, o.created_at,
                    u.full_name AS cashier_name,
                    t.receipt_number, t.payment_method
             FROM orders o
             LEFT JOIN users u ON o.user_id = u.user_id
             LEFT JOIN transactions t ON o.order_id = t.order_id
             WHERE o.status IN ('pending', 'preparing', 'ready')
-              AND (t.transaction_id IS NULL OR t.payment_status = 'paid')
+              AND t.payment_status = 'paid'
             ORDER BY o.created_at ASC
         ");
         $orders = $stmt->fetchAll();
@@ -54,20 +55,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_GET['action']) && $_GET['ac
         if (!$orderId || !in_array($status, $allowed)) {
             throw new Exception('Invalid parameters');
         }
-        $paymentCheck = $pdo->prepare("
-            SELECT 1
-            FROM transactions
-            WHERE order_id = ? AND payment_method = 'maya' AND payment_status <> 'paid'
-            LIMIT 1
-        ");
-        $paymentCheck->execute([$orderId]);
-        if ($paymentCheck->fetchColumn()) {
-            throw new Exception('Maya payment must be completed before preparing this order.');
+        $pdo->beginTransaction();
+        $orderLock = $pdo->prepare("SELECT order_id FROM orders WHERE order_id = ? FOR UPDATE");
+        $orderLock->execute([$orderId]);
+        if (!$orderLock->fetchColumn()) {
+            throw new DomainException('Order not found.');
         }
+        assignKitchenQueueNumber($pdo, $orderId);
         $stmt = $pdo->prepare("UPDATE orders SET status = ? WHERE order_id = ?");
         $stmt->execute([$status, $orderId]);
+        $pdo->commit();
         echo json_encode(['success' => true]);
+    } catch (DomainException $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        http_response_code(409);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
     } catch (Exception $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
         echo json_encode(['success' => false, 'error' => $e->getMessage()]);
     }
     exit;
@@ -77,14 +85,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['action']) && $_GET['act
     header('Content-Type: application/json');
     try {
         $stmt = $pdo->query("
-            SELECT o.order_id, o.customer_name, o.total_amount, o.status, o.created_at,
+            SELECT o.order_id, o.order_number, o.kitchen_queue_number, o.customer_name, o.total_amount, o.status, o.created_at,
                    u.full_name AS cashier_name,
                    t.receipt_number, t.payment_method, t.discount_type, t.discount_amount
             FROM orders o
             LEFT JOIN users u ON o.user_id = u.user_id
             LEFT JOIN transactions t ON o.order_id = t.order_id
             WHERE o.status = 'completed'
-              AND (t.transaction_id IS NULL OR t.payment_status = 'paid')
+              AND t.payment_status = 'paid'
             ORDER BY o.created_at DESC
             LIMIT 100
         ");
@@ -829,18 +837,21 @@ function renderKitchenOrders(orders) {
         const total = parseFloat(o.total_amount || 0).toFixed(2);
         const status = o.status || 'pending';
         const dt = o.created_at || '';
-        const rec = o.receipt_number || '—';
+        const rec = kqEscape(o.receipt_number || '—');
+        const queueNumber = kqEscape(o.kitchen_queue_number || ('KQ-' + String(o.order_id).padStart(3, '0')));
+        const onlineOrderNumber = o.order_number ? kqEscape(o.order_number) : '';
+        const orderSource = onlineOrderNumber ? 'QR customer order' : 'POS order';
 
         let itemsHtml = '';
         items.forEach(item => {
             const qty = item.quantity || 1;
-            const name = item.product_name || 'Product';
+            const name = kqEscape(item.product_name || 'Product');
             const custParts = [];
-            if (item.size) custParts.push(item.size);
-            if (item.temperature) custParts.push(item.temperature);
-            if (item.sugar_level && item.sugar_level !== 'regular') custParts.push('Sugar: ' + item.sugar_level);
-            if (item.ice_level && item.ice_level !== 'regular') custParts.push('Ice: ' + item.ice_level);
-            if (item.instructions) custParts.push(item.instructions);
+            if (item.size) custParts.push(kqEscape(item.size));
+            if (item.temperature) custParts.push(kqEscape(item.temperature));
+            if (item.sugar_level && item.sugar_level !== 'regular') custParts.push('Sugar: ' + kqEscape(item.sugar_level));
+            if (item.ice_level && item.ice_level !== 'regular') custParts.push('Ice: ' + kqEscape(item.ice_level));
+            if (item.instructions) custParts.push(kqEscape(item.instructions));
 
             itemsHtml += '<div class="kq-item">'
                 + '<div class="kq-item-name"><span class="kq-item-qty">' + qty + '</span>' + name + '</div>';
@@ -852,7 +863,7 @@ function renderKitchenOrders(orders) {
             const addons = item.addons || [];
             if (addons.length) {
                 itemsHtml += '<div class="kq-item-cust">';
-                addons.forEach(a => { itemsHtml += '<span class="kq-addon-tag">+' + a.addon_name + '</span>'; });
+                addons.forEach(a => { itemsHtml += '<span class="kq-addon-tag">+' + kqEscape(a.addon_name) + '</span>'; });
                 itemsHtml += '</div>';
             }
             itemsHtml += '</div>';
@@ -873,13 +884,15 @@ function renderKitchenOrders(orders) {
 
         html += '<div class="kq-card" id="kqCard-' + o.order_id + '">'
             + '<div class="kq-card-header">'
-            + '<span class="kq-order-num">Q' + String(o.order_id).padStart(3, '0') + '</span>'
+            + '<span class="kq-order-num">' + queueNumber + '</span>'
             + '<span class="kq-receipt">' + rec + '</span>'
             + '</div>'
             + '<div class="kq-meta">'
-            + '<span><i class="bi bi-person"></i><strong>' + (o.customer_name || 'Walk-in') + '</strong></span>'
-            + '<span><i class="bi bi-person-badge"></i>' + (o.cashier_name || 'Unknown') + '</span>'
-            + '<span><i class="bi bi-clock"></i>' + dt + '</span>'
+            + '<span><i class="bi bi-receipt"></i><strong>' + orderSource + '</strong></span>'
+            + (onlineOrderNumber ? '<span><i class="bi bi-globe"></i>Online Order: <strong>' + onlineOrderNumber + '</strong></span>' : '')
+            + '<span><i class="bi bi-person"></i><strong>' + kqEscape(o.customer_name || 'Walk-in') + '</strong></span>'
+            + '<span><i class="bi bi-person-badge"></i>' + kqEscape(o.cashier_name || 'Unknown') + '</span>'
+            + '<span><i class="bi bi-clock"></i>' + kqEscape(dt) + '</span>'
             + '</div>'
             + '<div class="kq-items">' + itemsHtml + '</div>'
             + '<div class="kq-card-footer">'
@@ -889,6 +902,16 @@ function renderKitchenOrders(orders) {
             + '</div>';
     });
     grid.innerHTML = html;
+}
+
+function kqEscape(value) {
+    return String(value).replace(/[&<>"']/g, character => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    }[character]));
 }
 
 function updateKitchenStatus(orderId, status) {
@@ -970,7 +993,8 @@ function renderOrderHistory(orders) {
         const rec = o.receipt_number || '—';
         const cashier = o.cashier_name || 'Unknown';
         const customer = o.customer_name || 'Walk-in';
-        const qnum = String(o.order_id).padStart(3, '0');
+        const qnum = kqEscape(o.kitchen_queue_number || ('KQ-' + String(o.order_id).padStart(3, '0')));
+        const onlineOrderNumber = o.order_number ? kqEscape(o.order_number) : '';
 
         let itemsHtml = '';
         items.forEach(item => {
@@ -996,10 +1020,11 @@ function renderOrderHistory(orders) {
 
         html += '<div class="kq-history-card">'
             + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">'
-            + '<div><span style="display:inline-flex;align-items:center;justify-content:center;min-width:36px;height:22px;padding:0 7px;border-radius:5px;background:var(--kq-gold);color:#1a0f0a;font-size:12px;font-weight:800;margin-right:8px;">Q' + qnum + '</span><span class="kq-history-receipt" style="font-size:11px;">' + rec + '</span></div>'
+            + '<div><span style="display:inline-flex;align-items:center;justify-content:center;min-width:36px;height:22px;padding:0 7px;border-radius:5px;background:var(--kq-gold);color:#1a0f0a;font-size:12px;font-weight:800;margin-right:8px;">' + qnum + '</span><span class="kq-history-receipt" style="font-size:11px;">' + kqEscape(rec) + '</span></div>'
             + '<span style="font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;padding:2px 8px;border-radius:4px;background:rgba(46,204,113,0.15);color:#2ecc71;">Completed</span>'
             + '</div>'
             + '<div class="kq-history-meta">'
+            + '<span><i class="bi bi-receipt me-1"></i>' + (onlineOrderNumber ? 'QR · Online Order: ' + onlineOrderNumber : 'POS order') + '</span>'
             + '<span><i class="bi bi-person me-1"></i>' + customer + '</span>'
             + '<span><i class="bi bi-person-badge me-1"></i>' + cashier + '</span>'
             + '<span><i class="bi bi-credit-card me-1"></i>' + pmt + '</span>'
