@@ -745,7 +745,155 @@ body.kitchen-queue-page .hist-addon-tag {
     text-align: center;
 }
 
+body.kitchen-queue-page .kq-toolbar,
+body.kitchen-queue-page .kq-history-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
+
+body.kitchen-queue-page .kq-toolbar {
+    margin-bottom: 18px;
+    padding: 14px 16px;
+    border: 1px solid var(--app-border);
+    border-radius: 16px;
+    background: var(--app-surface);
+    box-shadow: 0 8px 20px rgba(69, 42, 24, 0.04);
+}
+
+body.kitchen-queue-page .kq-history-toolbar {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--app-border);
+    background: var(--app-surface-soft);
+}
+
+body.kitchen-queue-page .kq-search-box {
+    position: relative;
+    flex: 1 1 260px;
+    min-width: 0;
+}
+
+body.kitchen-queue-page .kq-search-box > i {
+    position: absolute;
+    top: 50%;
+    left: 12px;
+    transform: translateY(-50%);
+    color: var(--app-muted);
+    font-size: 13px;
+    pointer-events: none;
+}
+
+body.kitchen-queue-page .kq-search-input {
+    width: 100%;
+    height: 38px;
+    padding: 0 34px 0 34px;
+    border: 1px solid var(--app-border);
+    border-radius: 10px;
+    background: var(--app-surface-soft);
+    color: var(--app-text);
+    font-family: 'Plus Jakarta Sans', sans-serif;
+    font-size: 12.5px;
+    font-weight: 600;
+    outline: none;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+body.kitchen-queue-page .kq-history-toolbar .kq-search-input,
+body.kitchen-queue-page .kq-history-toolbar .kq-sort-select {
+    background: var(--app-surface);
+}
+
+body.kitchen-queue-page .kq-search-input::placeholder {
+    color: var(--app-muted);
+    font-weight: 500;
+}
+
+body.kitchen-queue-page .kq-search-input:focus,
+body.kitchen-queue-page .kq-sort-select:focus {
+    border-color: var(--app-accent);
+    box-shadow: 0 0 0 3px rgba(169, 107, 67, 0.14);
+}
+
+body.kitchen-queue-page .kq-search-clear {
+    position: absolute;
+    top: 50%;
+    right: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--app-muted);
+    transform: translateY(-50%);
+    cursor: pointer;
+}
+
+body.kitchen-queue-page .kq-search-clear:hover {
+    background: var(--app-accent-soft);
+    color: var(--app-accent-strong);
+}
+
+body.kitchen-queue-page .kq-sort-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+}
+
+body.kitchen-queue-page .kq-sort-label {
+    color: var(--app-muted);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+body.kitchen-queue-page .kq-sort-select {
+    height: 38px;
+    padding: 0 12px;
+    border: 1px solid var(--app-border);
+    border-radius: 10px;
+    background: var(--app-surface-soft);
+    color: var(--app-text);
+    font-family: 'Plus Jakarta Sans', sans-serif;
+    font-size: 12.5px;
+    font-weight: 600;
+    outline: none;
+    cursor: pointer;
+}
+
+body.kitchen-queue-page .kq-filter-meta {
+    margin-left: auto;
+    color: var(--app-muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
 @media (max-width: 768px) {
+    body.kitchen-queue-page .kq-toolbar,
+    body.kitchen-queue-page .kq-history-toolbar {
+        align-items: stretch;
+    }
+
+    body.kitchen-queue-page .kq-sort-wrap {
+        width: 100%;
+    }
+
+    body.kitchen-queue-page .kq-sort-select {
+        flex: 1;
+        min-width: 0;
+    }
+
+    body.kitchen-queue-page .kq-filter-meta {
+        margin-left: 0;
+    }
     body.kitchen-queue-page .app-content.dashboard-content {
         padding: 16px;
     }
@@ -792,6 +940,26 @@ body.kitchen-queue-page .hist-addon-tag {
 </div>
 
 <div class="kq-container">
+    <div class="kq-toolbar" role="search" aria-label="Search and sort kitchen queue">
+        <div class="kq-search-box">
+            <i class="bi bi-search" aria-hidden="true"></i>
+            <input type="search" class="kq-search-input" id="kqSearch" placeholder="Search queue #, order #, receipt, customer, item, or add-on..." aria-label="Search kitchen queue">
+            <button type="button" class="kq-search-clear" id="kqSearchClear" aria-label="Clear queue search" hidden><i class="bi bi-x-lg"></i></button>
+        </div>
+        <div class="kq-sort-wrap">
+            <label class="kq-sort-label" for="kqSort">Sort</label>
+            <select class="kq-sort-select" id="kqSort" aria-label="Sort kitchen queue">
+                <option value="oldest">Oldest first (FIFO)</option>
+                <option value="newest">Newest first</option>
+                <option value="queue_asc">Queue # (Low to High)</option>
+                <option value="queue_desc">Queue # (High to Low)</option>
+                <option value="status_asc">Status (Pending &rarr; Ready)</option>
+                <option value="total_desc">Total (High to Low)</option>
+                <option value="total_asc">Total (Low to High)</option>
+            </select>
+        </div>
+        <span class="kq-filter-meta" id="kqFilterMeta" aria-live="polite"></span>
+    </div>
     <div class="kq-grid" id="kqGrid"></div>
 </div>
 
@@ -802,6 +970,26 @@ body.kitchen-queue-page .hist-addon-tag {
                 <h5 class="modal-title"><i class="bi bi-clock-history me-2"></i>Order History</h5>
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
             </div>
+            <div class="kq-history-toolbar" role="search" aria-label="Search and sort order history">
+                <div class="kq-search-box">
+                    <i class="bi bi-search" aria-hidden="true"></i>
+                    <input type="search" class="kq-search-input" id="historySearch" placeholder="Search queue #, order #, receipt, customer, cashier, item..." aria-label="Search order history">
+                    <button type="button" class="kq-search-clear" id="historySearchClear" aria-label="Clear order history search" hidden><i class="bi bi-x-lg"></i></button>
+                </div>
+                <div class="kq-sort-wrap">
+                    <label class="kq-sort-label" for="historySort">Sort</label>
+                    <select class="kq-sort-select" id="historySort" aria-label="Sort order history">
+                        <option value="newest">Newest first</option>
+                        <option value="oldest">Oldest first</option>
+                        <option value="queue_asc">Queue # (Low to High)</option>
+                        <option value="queue_desc">Queue # (High to Low)</option>
+                        <option value="total_desc">Total (High to Low)</option>
+                        <option value="total_asc">Total (Low to High)</option>
+                        <option value="customer_asc">Customer (A–Z)</option>
+                    </select>
+                </div>
+                <span class="kq-filter-meta" id="historyFilterMeta" aria-live="polite"></span>
+            </div>
             <div class="modal-body" id="orderHistoryBody"></div>
         </div>
     </div>
@@ -811,23 +999,133 @@ body.kitchen-queue-page .hist-addon-tag {
 <script>
 const statusLabels = { pending: 'Pending', preparing: 'Preparing', ready: 'Ready for Pickup', completed: 'Completed' };
 const nextStatus = { pending: 'preparing', preparing: 'ready', ready: 'completed' };
+const statusRank = { pending: 0, preparing: 1, ready: 2, completed: 3 };
+let kitchenOrdersCache = [];
+let orderHistoryCache = [];
+
+function normalizeSearchQuery(value) {
+    return String(value || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function getOrderTimestamp(order) {
+    const raw = String(order.created_at || '').replace(' ', 'T');
+    const parsed = Date.parse(raw);
+    return Number.isNaN(parsed) ? (Number(order.order_id) || 0) : parsed;
+}
+
+function getQueueSortNumber(order) {
+    const label = String(order.kitchen_queue_number || '');
+    const match = label.match(/(\d+)/);
+    return match ? parseInt(match[1], 10) : (Number(order.order_id) || 0);
+}
+
+function buildOrderSearchText(order) {
+    const queueNumber = order.kitchen_queue_number || ('KQ-' + String(order.order_id).padStart(3, '0'));
+    const parts = [
+        queueNumber,
+        '#' + (order.order_id || ''),
+        order.order_number || '',
+        order.order_number ? 'qr customer order' : 'pos order',
+        order.receipt_number || '',
+        order.customer_name || 'walk-in',
+        order.cashier_name || '',
+        order.payment_method || '',
+        order.status || '',
+        statusLabels[order.status] || ''
+    ];
+    (order.items || []).forEach(item => {
+        parts.push(
+            item.product_name || '',
+            item.size || '',
+            item.temperature || '',
+            item.sugar_level || '',
+            item.ice_level || '',
+            item.instructions || ''
+        );
+        (item.addons || []).forEach(addon => {
+            parts.push(addon.addon_name || '');
+        });
+    });
+    return normalizeSearchQuery(parts.join(' '));
+}
+
+function filterAndSortOrders(orders, query, sortMode) {
+    const normalizedQuery = normalizeSearchQuery(query);
+    const filtered = normalizedQuery === ''
+        ? orders.slice()
+        : orders.filter(order => buildOrderSearchText(order).indexOf(normalizedQuery) !== -1);
+
+    filtered.sort((a, b) => {
+        switch (sortMode) {
+            case 'newest':
+                return getOrderTimestamp(b) - getOrderTimestamp(a) || (Number(b.order_id) - Number(a.order_id));
+            case 'oldest':
+                return getOrderTimestamp(a) - getOrderTimestamp(b) || (Number(a.order_id) - Number(b.order_id));
+            case 'queue_asc':
+                return getQueueSortNumber(a) - getQueueSortNumber(b) || (Number(a.order_id) - Number(b.order_id));
+            case 'queue_desc':
+                return getQueueSortNumber(b) - getQueueSortNumber(a) || (Number(b.order_id) - Number(a.order_id));
+            case 'status_asc':
+                return (statusRank[a.status] ?? 99) - (statusRank[b.status] ?? 99)
+                    || getOrderTimestamp(a) - getOrderTimestamp(b);
+            case 'total_desc':
+                return (parseFloat(b.total_amount) || 0) - (parseFloat(a.total_amount) || 0);
+            case 'total_asc':
+                return (parseFloat(a.total_amount) || 0) - (parseFloat(b.total_amount) || 0);
+            case 'customer_asc':
+                return String(a.customer_name || 'Walk-in').localeCompare(String(b.customer_name || 'Walk-in'));
+            default:
+                return 0;
+        }
+    });
+    return filtered;
+}
+
+function applyKitchenFiltersAndRender() {
+    const searchInput = document.getElementById('kqSearch');
+    const clearBtn = document.getElementById('kqSearchClear');
+    const sortSelect = document.getElementById('kqSort');
+    const filterMeta = document.getElementById('kqFilterMeta');
+    const query = searchInput ? searchInput.value : '';
+    const sortMode = sortSelect ? sortSelect.value : 'oldest';
+
+    if (clearBtn) {
+        clearBtn.hidden = normalizeSearchQuery(query) === '';
+    }
+
+    const filtered = filterAndSortOrders(kitchenOrdersCache, query, sortMode);
+    if (filterMeta) {
+        if (!kitchenOrdersCache.length) {
+            filterMeta.textContent = '';
+        } else if (normalizeSearchQuery(query) !== '') {
+            filterMeta.textContent = 'Showing ' + filtered.length + ' of ' + kitchenOrdersCache.length + ' order(s)';
+        } else {
+            filterMeta.textContent = kitchenOrdersCache.length + ' order(s)';
+        }
+    }
+
+    renderKitchenOrders(filtered, kitchenOrdersCache.length, normalizeSearchQuery(query) !== '');
+}
 
 function fetchKitchenOrders() {
     fetch(window.location.pathname + '?action=get_kitchen_orders')
         .then(r => r.json())
         .then(data => {
             if (!data.success) return;
-            renderKitchenOrders(data.orders);
+            kitchenOrdersCache = Array.isArray(data.orders) ? data.orders : [];
+            applyKitchenFiltersAndRender();
         })
         .catch(() => {});
 }
 
-function renderKitchenOrders(orders) {
+function renderKitchenOrders(orders, totalCount = orders.length, hasSearch = false) {
     const grid = document.getElementById('kqGrid');
-    document.getElementById('kqCount').textContent = orders.length;
+    document.getElementById('kqCount').textContent = totalCount;
 
     if (!orders.length) {
-        grid.innerHTML = '<div class="kq-empty"><i class="bi bi-emoji-smile"></i><h3>All caught up!</h3><p>No orders waiting in the queue.</p></div>';
+        grid.innerHTML = hasSearch && totalCount > 0
+            ? '<div class="kq-empty"><i class="bi bi-search"></i><h3>No matching orders</h3><p>No waiting orders matched your search.</p></div>'
+            : '<div class="kq-empty"><i class="bi bi-emoji-smile"></i><h3>All caught up!</h3><p>No orders waiting in the queue.</p></div>';
         return;
     }
 
@@ -951,9 +1249,37 @@ function openOrderHistory() {
     if (!historyModalInstance) {
         historyModalInstance = new bootstrap.Modal(document.getElementById('orderHistoryModal'));
     }
+    const historyMeta = document.getElementById('historyFilterMeta');
+    if (historyMeta) historyMeta.textContent = '';
     document.getElementById('orderHistoryBody').innerHTML = '<div class="kq-history-empty"><div class="spinner-border" role="status"></div><p class="mt-2">Loading history...</p></div>';
     historyModalInstance.show();
     fetchOrderHistory();
+}
+
+function applyHistoryFiltersAndRender() {
+    const searchInput = document.getElementById('historySearch');
+    const clearBtn = document.getElementById('historySearchClear');
+    const sortSelect = document.getElementById('historySort');
+    const filterMeta = document.getElementById('historyFilterMeta');
+    const query = searchInput ? searchInput.value : '';
+    const sortMode = sortSelect ? sortSelect.value : 'newest';
+
+    if (clearBtn) {
+        clearBtn.hidden = normalizeSearchQuery(query) === '';
+    }
+
+    const filtered = filterAndSortOrders(orderHistoryCache, query, sortMode);
+    if (filterMeta) {
+        if (!orderHistoryCache.length) {
+            filterMeta.textContent = '';
+        } else if (normalizeSearchQuery(query) !== '') {
+            filterMeta.textContent = 'Showing ' + filtered.length + ' of ' + orderHistoryCache.length + ' order(s)';
+        } else {
+            filterMeta.textContent = orderHistoryCache.length + ' completed order(s)';
+        }
+    }
+
+    renderOrderHistory(filtered, orderHistoryCache.length, normalizeSearchQuery(query) !== '');
 }
 
 function fetchOrderHistory() {
@@ -961,25 +1287,28 @@ function fetchOrderHistory() {
         .then(r => r.json())
         .then(data => {
             if (!data.success) return;
-            renderOrderHistory(data.orders);
+            orderHistoryCache = Array.isArray(data.orders) ? data.orders : [];
+            applyHistoryFiltersAndRender();
         })
         .catch(() => {});
 }
 
 function formatCustomizations(item) {
     const parts = [];
-    if (item.size) parts.push(item.size);
-    if (item.temperature) parts.push(item.temperature);
-    if (item.sugar_level && item.sugar_level !== 'regular') parts.push('Sugar: ' + item.sugar_level);
-    if (item.ice_level && item.ice_level !== 'regular') parts.push('Ice: ' + item.ice_level);
-    if (item.instructions) parts.push('Note: ' + item.instructions);
+    if (item.size) parts.push(kqEscape(item.size));
+    if (item.temperature) parts.push(kqEscape(item.temperature));
+    if (item.sugar_level && item.sugar_level !== 'regular') parts.push('Sugar: ' + kqEscape(item.sugar_level));
+    if (item.ice_level && item.ice_level !== 'regular') parts.push('Ice: ' + kqEscape(item.ice_level));
+    if (item.instructions) parts.push('Note: ' + kqEscape(item.instructions));
     return parts.length ? parts.join(' &middot; ') : '';
 }
 
-function renderOrderHistory(orders) {
+function renderOrderHistory(orders, totalCount = orders.length, hasSearch = false) {
     const container = document.getElementById('orderHistoryBody');
     if (!orders.length) {
-        container.innerHTML = '<div class="kq-history-empty"><i class="bi bi-inbox" style="font-size:36px;display:block;margin-bottom:10px;"></i><p>No completed orders yet.</p></div>';
+        container.innerHTML = hasSearch && totalCount > 0
+            ? '<div class="kq-history-empty"><i class="bi bi-search" style="font-size:36px;display:block;margin-bottom:10px;"></i><p>No completed orders matched your search.</p></div>'
+            : '<div class="kq-history-empty"><i class="bi bi-inbox" style="font-size:36px;display:block;margin-bottom:10px;"></i><p>No completed orders yet.</p></div>';
         return;
     }
     let html = '';
@@ -1004,11 +1333,11 @@ function renderOrderHistory(orders) {
             const addons = item.addons || [];
             let addonHtml = '';
             addons.forEach(a => {
-                addonHtml += '<span class="hist-addon-tag">+' + a.addon_name + ' (₱' + parseFloat(a.price || 0).toFixed(2) + ')</span>';
+                addonHtml += '<span class="hist-addon-tag">+' + kqEscape(a.addon_name) + ' (₱' + parseFloat(a.price || 0).toFixed(2) + ')</span>';
             });
 
             itemsHtml += '<div class="hist-item">'
-                + '<div><span class="hist-item-name">' + (item.product_name || 'Product') + ' <span class="hist-item-qty">x' + qty + '</span></span> <span style="float:right;font-weight:600;">₱' + (qty * price).toFixed(2) + '</span></div>';
+                + '<div><span class="hist-item-name">' + kqEscape(item.product_name || 'Product') + ' <span class="hist-item-qty">x' + qty + '</span></span> <span style="float:right;font-weight:600;">₱' + (qty * price).toFixed(2) + '</span></div>';
             if (cust) {
                 itemsHtml += '<div class="hist-item-cust">' + cust + '</div>';
             }
@@ -1025,10 +1354,10 @@ function renderOrderHistory(orders) {
             + '</div>'
             + '<div class="kq-history-meta">'
             + '<span><i class="bi bi-receipt me-1"></i>' + (onlineOrderNumber ? 'QR · Online Order: ' + onlineOrderNumber : 'POS order') + '</span>'
-            + '<span><i class="bi bi-person me-1"></i>' + customer + '</span>'
-            + '<span><i class="bi bi-person-badge me-1"></i>' + cashier + '</span>'
-            + '<span><i class="bi bi-credit-card me-1"></i>' + pmt + '</span>'
-            + '<span><i class="bi bi-clock me-1"></i>' + dt + '</span>'
+            + '<span><i class="bi bi-person me-1"></i>' + kqEscape(customer) + '</span>'
+            + '<span><i class="bi bi-person-badge me-1"></i>' + kqEscape(cashier) + '</span>'
+            + '<span><i class="bi bi-credit-card me-1"></i>' + kqEscape(pmt) + '</span>'
+            + '<span><i class="bi bi-clock me-1"></i>' + kqEscape(dt) + '</span>'
             + '</div>'
             + '<div class="kq-history-items" style="border-top:1px solid;padding-top:8px;">' + itemsHtml + '</div>'
             + '<div class="kq-history-footer" style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid;">'
@@ -1040,9 +1369,26 @@ function renderOrderHistory(orders) {
     container.innerHTML = html;
 }
 
+function bindSearchAndSortToolbar(inputId, clearId, sortId, onChange) {
+    const input = document.getElementById(inputId);
+    const clearBtn = document.getElementById(clearId);
+    const sortSelect = document.getElementById(sortId);
+
+    input?.addEventListener('input', onChange);
+    sortSelect?.addEventListener('change', onChange);
+    clearBtn?.addEventListener('click', function() {
+        if (!input) return;
+        input.value = '';
+        input.focus();
+        onChange();
+    });
+}
+
 document.addEventListener('DOMContentLoaded', function() {
     updateClock();
     setInterval(updateClock, 1000);
+    bindSearchAndSortToolbar('kqSearch', 'kqSearchClear', 'kqSort', applyKitchenFiltersAndRender);
+    bindSearchAndSortToolbar('historySearch', 'historySearchClear', 'historySort', applyHistoryFiltersAndRender);
     fetchKitchenOrders();
     setInterval(fetchKitchenOrders, 10000);
 });
