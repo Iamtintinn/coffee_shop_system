@@ -53,7 +53,7 @@ $jsVersion = @filemtime(__DIR__ . '/../assets/js/customer-menu.js') ?: '1';
     <meta name="theme-color" content="#2f1d13">
     <meta name="description" content="Browse the Brew & Bean coffee menu. Explore our handcrafted drinks, milk tea, pastries, and desserts.">
     <title><?= htmlspecialchars(APP_NAME, ENT_QUOTES, 'UTF-8') ?> | Digital Menu</title>
-    <link rel="icon" type="image/svg+xml" href="<?= BASE_URL ?>/assets/images/brew-bean-logo.svg">
+<?php require __DIR__ . '/../includes/favicon.php'; ?>
     <link rel="canonical" href="<?= htmlspecialchars($menuUrl, ENT_QUOTES, 'UTF-8') ?>">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>

@@ -313,6 +313,7 @@ if ($isMayaReturn && empty($_SESSION['user_id'])) {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Maya payment status</title>
+<?php require __DIR__ . '/../../includes/favicon.php'; ?>
         <style>
             body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f7f0e7;color:#493627;font:16px system-ui,sans-serif}
             main{width:min(420px,calc(100% - 40px));padding:30px;border:1px solid #eadfce;border-radius:20px;background:#fffdf9;text-align:center;box-shadow:0 16px 45px #49362720}

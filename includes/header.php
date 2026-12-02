@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?= APP_NAME ?> | <?= $page_title ?? 'Login' ?></title>
+<?php require __DIR__ . '/favicon.php'; ?>
     <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/style.css?v=<?= @filemtime(__DIR__ . '/../assets/css/style.css') ?: '1' ?>">
     <?php if (!empty($use_app_shell)): ?>
         <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/app-shell.css?v=<?= @filemtime(__DIR__ . '/../assets/css/app-shell.css') ?: '1' ?>">

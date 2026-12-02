@@ -92,6 +92,7 @@ $cashier = $order['cashier_name'] ?: 'Unknown';
 <head>
 <meta charset="UTF-8">
 <title>Receipt #<?php echo $receiptNum; ?></title>
+<?php require __DIR__ . '/../../includes/favicon.php'; ?>
 <style>
 @page {
     size: 80mm auto;

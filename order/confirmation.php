@@ -80,7 +80,7 @@ $cssVersion = @filemtime(__DIR__ . '/../assets/css/customer-order.css') ?: '1';
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#2f1d13">
     <title><?= htmlspecialchars(APP_NAME, ENT_QUOTES, 'UTF-8') ?> | Order confirmation</title>
-    <link rel="icon" type="image/svg+xml" href="<?= BASE_URL ?>/assets/images/brew-bean-logo.svg">
+<?php require __DIR__ . '/../includes/favicon.php'; ?>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;0,700;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
