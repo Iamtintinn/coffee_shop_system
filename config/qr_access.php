@@ -134,7 +134,11 @@ function qrAccessValidateToken(string $token): ?array
 
 function qrAccessMenuUrl(int $ttl = QR_ACCESS_TTL): string
 {
-    return qrAccessBaseUrl() . '?t=' . qrAccessIssueToken($ttl);
+    $key = qrAccessActiveCodeKey();
+    if ($key === null) {
+        return qrAccessBaseUrl();
+    }
+    return qrAccessBaseUrl() . '?c=' . rawurlencode($key);
 }
 
 function qrAccessBaseUrl(): string
@@ -147,6 +151,100 @@ function qrAccessBaseUrl(): string
     }
 
     return rtrim(BASE_URL, '/') . '/order/';
+}
+
+function qrAccessActiveCodeKey(): ?string
+{
+    global $pdo;
+    if (!isset($pdo)) {
+        return null;
+    }
+
+    try {
+        $row = $pdo->query("SELECT code_key FROM qr_codes WHERE status = 'active' AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at DESC LIMIT 1")->fetch();
+        if ($row && !empty($row['code_key'])) {
+            return (string) $row['code_key'];
+        }
+
+        $key = bin2hex(random_bytes(16));
+        $pdo->prepare("INSERT INTO qr_codes (code_key, label, status) VALUES (?, 'Official Menu QR', 'active')")->execute([$key]);
+        return $key;
+    } catch (Throwable $e) {
+        error_log('QR active code lookup failed: ' . $e->getMessage());
+        return null;
+    }
+}
+
+function qrAccessValidateCode(?string $key): ?array
+{
+    global $pdo;
+    if (!isset($pdo) || !is_string($key) || $key === '') {
+        return null;
+    }
+
+    try {
+        $stmt = $pdo->prepare('SELECT code_id, code_key, label, status, expires_at, revoked_at FROM qr_codes WHERE code_key = ? LIMIT 1');
+        $stmt->execute([$key]);
+        $row = $stmt->fetch();
+
+        if (!$row || $row['status'] !== 'active' || !empty($row['revoked_at'])) {
+            return null;
+        }
+        if (!empty($row['expires_at']) && strtotime((string) $row['expires_at']) <= time()) {
+            return null;
+        }
+
+        return $row;
+    } catch (Throwable $e) {
+        error_log('QR code validation failed: ' . $e->getMessage());
+        return null;
+    }
+}
+
+function qrAccessAdminListCodes(): array
+{
+    global $pdo;
+    if (!isset($pdo)) {
+        return [];
+    }
+    try {
+        $rows = $pdo->query("SELECT code_id, code_key, label, status, created_at, expires_at, revoked_at FROM qr_codes ORDER BY created_at DESC")->fetchAll();
+        return is_array($rows) ? $rows : [];
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
+function qrAccessAdminCreateCode(string $label = 'Official Menu QR'): ?array
+{
+    global $pdo;
+    if (!isset($pdo)) {
+        return null;
+    }
+    try {
+        $key = bin2hex(random_bytes(16));
+        $stmt = $pdo->prepare("INSERT INTO qr_codes (code_key, label, status) VALUES (?, ?, 'active')");
+        $stmt->execute([$key, $label !== '' ? $label : 'Official Menu QR']);
+        return ['code_id' => (int) $pdo->lastInsertId(), 'code_key' => $key];
+    } catch (Throwable $e) {
+        error_log('QR code create failed: ' . $e->getMessage());
+        return null;
+    }
+}
+
+function qrAccessAdminSetStatus(int $codeId, string $status): bool
+{
+    global $pdo;
+    if (!isset($pdo) || $codeId <= 0 || !in_array($status, ['active', 'inactive', 'expired'], true)) {
+        return false;
+    }
+    try {
+        $stmt = $pdo->prepare("UPDATE qr_codes SET status = ?, revoked_at = CASE WHEN ? = 'active' THEN NULL ELSE NOW() END WHERE code_id = ?");
+        $stmt->execute([$status, $status, $codeId]);
+        return $stmt->rowCount() > 0;
+    } catch (Throwable $e) {
+        return false;
+    }
 }
 
 if (!defined('QR_SESSION_COOKIE')) {

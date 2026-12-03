@@ -38,6 +38,17 @@ CREATE TABLE users (
     updated_at TIMESTAMP       DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE qr_codes (
+    code_id      INT           AUTO_INCREMENT PRIMARY KEY,
+    code_key     VARCHAR(64)   NOT NULL UNIQUE,
+    label        VARCHAR(100)  NOT NULL DEFAULT 'Official Menu QR',
+    status       ENUM('active', 'inactive', 'expired') NOT NULL DEFAULT 'active',
+    created_at   TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
+    expires_at   TIMESTAMP     NULL DEFAULT NULL,
+    revoked_at   TIMESTAMP     NULL DEFAULT NULL,
+    KEY idx_qr_codes_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE qr_sessions (
     session_id    INT           AUTO_INCREMENT PRIMARY KEY,
     token_hash    CHAR(64)      NOT NULL UNIQUE,

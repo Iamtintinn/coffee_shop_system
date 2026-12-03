@@ -8,7 +8,21 @@ require_once __DIR__ . '/../includes/customer_menu.php';
 header('X-Robots-Tag: noindex, nofollow');
 header('Cache-Control: no-store, private');
 
+$qrCode = isset($_GET['c']) && is_string($_GET['c']) ? $_GET['c'] : '';
 $qrToken = isset($_GET['t']) && is_string($_GET['t']) ? $_GET['t'] : '';
+
+if ($qrCode !== '') {
+    if (!qrAccessRateLimit('entry', 15, 300)) {
+        qrAccessDeny('Too many attempts. Please wait a few minutes and scan the official Brew & Bean QR code again.');
+    }
+    if (qrAccessValidateCode($qrCode) === null) {
+        qrAccessDeny('This QR code is inactive or has expired. Please ask our team for the current Brew & Bean menu QR code.');
+    }
+    qrAccessCreateSession();
+    header('Location: ' . BASE_URL . '/order/', true, 303);
+    exit;
+}
+
 if ($qrToken !== '') {
     if (!qrAccessRateLimit('entry', 15, 300)) {
         qrAccessDeny('Too many attempts. Please wait a few minutes and scan the official Brew & Bean QR code again.');
@@ -23,7 +37,7 @@ if ($qrToken !== '') {
 }
 
 if (!qrAccessSessionValid()) {
-    qrAccessDeny('Please scan the official Brew & Bean QR code at the café to open the menu.');
+    qrAccessDeny('Your menu session has expired. Please scan the QR code again.');
 }
 
 $csrfToken = $_SESSION['customer_order_csrf'] ?? '';

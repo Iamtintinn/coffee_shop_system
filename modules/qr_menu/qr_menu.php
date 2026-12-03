@@ -18,10 +18,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'revok
     header('Location: ' . BASE_URL . '/modules/qr_menu/qr_menu.php?revoked=1');
     exit;
 }
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'create_qr_code') {
+    if (!hasRole('admin')) {
+        http_response_code(403);
+        exit('Forbidden');
+    }
+    if (!hash_equals((string) ($_SESSION['qr_admin_csrf'] ?? ''), (string) ($_POST['csrf'] ?? ''))) {
+        http_response_code(400);
+        exit('Invalid request.');
+    }
+    $label = trim((string) ($_POST['label'] ?? 'Official Menu QR'));
+    qrAccessAdminCreateCode($label !== '' ? $label : 'Official Menu QR');
+    header('Location: ' . BASE_URL . '/modules/qr_menu/qr_menu.php?created=1');
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'set_qr_status') {
+    if (!hasRole('admin')) {
+        http_response_code(403);
+        exit('Forbidden');
+    }
+    if (!hash_equals((string) ($_SESSION['qr_admin_csrf'] ?? ''), (string) ($_POST['csrf'] ?? ''))) {
+        http_response_code(400);
+        exit('Invalid request.');
+    }
+    $status = (string) ($_POST['status'] ?? '');
+    qrAccessAdminSetStatus((int) ($_POST['code_id'] ?? 0), $status);
+    header('Location: ' . BASE_URL . '/modules/qr_menu/qr_menu.php?updated=1');
+    exit;
+}
+
 if (empty($_SESSION['qr_admin_csrf'])) {
     $_SESSION['qr_admin_csrf'] = bin2hex(random_bytes(32));
 }
 $qrSessions = qrAccessAdminListActive();
+$qrCodes = qrAccessAdminListCodes();
 $qrSessionsRevoked = isset($_GET['revoked']);
 
 $page_title = 'QR Menu';
@@ -718,6 +750,80 @@ body.qr-menu-page .qr-copy-status.is-error {
 </div>
 
 <?php if (hasRole('admin')): ?>
+<section class="qr-panel qr-codes-panel" style="margin-top:20px;">
+    <div class="qr-panel-head">
+        <span class="qr-panel-icon"><?= app_icon('qr') ?></span>
+        <div>
+            <h2>QR Code Management</h2>
+            <p>Only active QR codes can open new customer sessions. Tokens are never shown.</p>
+        </div>
+    </div>
+    <div class="qr-panel-body">
+        <form method="post" action="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php" class="qr-code-create">
+            <input type="hidden" name="csrf" value="<?= htmlspecialchars((string) $_SESSION['qr_admin_csrf'], ENT_QUOTES, 'UTF-8') ?>">
+            <input type="hidden" name="action" value="create_qr_code">
+            <input type="text" name="label" placeholder="New QR code label (optional)" maxlength="100" class="qr-url-control" style="flex:1;min-width:220px;">
+            <button type="submit" class="qr-action qr-action-primary">Generate QR code</button>
+        </form>
+
+        <?php if (empty($qrCodes)): ?>
+            <p class="qr-panel-note">No QR codes yet. Generate one to activate the customer menu.</p>
+        <?php else: ?>
+            <div class="table-responsive">
+                <table class="table align-middle mb-0">
+                    <thead>
+                        <tr><th>Label</th><th>Status</th><th>Created</th><th>Actions</th></tr>
+                    </thead>
+                    <tbody>
+                        <?php foreach ($qrCodes as $code): ?>
+                            <?php
+                                $status = (string) $code['status'];
+                                $badgeClass = $status === 'active' ? 'badge-instock' : ($status === 'expired' ? 'badge-outstock' : 'badge-inactive');
+                            ?>
+                            <tr>
+                                <td><?= htmlspecialchars((string) $code['label']) ?></td>
+                                <td><span class="badge <?= $badgeClass ?>"><?= htmlspecialchars(ucfirst($status)) ?></span></td>
+                                <td><?= htmlspecialchars(date('M j, g:i A', strtotime((string) $code['created_at']))) ?></td>
+                                <td>
+                                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                                        <?php if ($status !== 'active'): ?>
+                                            <form method="post" action="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php">
+                                                <input type="hidden" name="csrf" value="<?= htmlspecialchars((string) $_SESSION['qr_admin_csrf'], ENT_QUOTES, 'UTF-8') ?>">
+                                                <input type="hidden" name="action" value="set_qr_status">
+                                                <input type="hidden" name="code_id" value="<?= (int) $code['code_id'] ?>">
+                                                <input type="hidden" name="status" value="active">
+                                                <button type="submit" class="btn btn-outline btn-sm">Activate</button>
+                                            </form>
+                                        <?php endif; ?>
+                                        <?php if ($status === 'active'): ?>
+                                            <form method="post" action="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php">
+                                                <input type="hidden" name="csrf" value="<?= htmlspecialchars((string) $_SESSION['qr_admin_csrf'], ENT_QUOTES, 'UTF-8') ?>">
+                                                <input type="hidden" name="action" value="set_qr_status">
+                                                <input type="hidden" name="code_id" value="<?= (int) $code['code_id'] ?>">
+                                                <input type="hidden" name="status" value="inactive">
+                                                <button type="submit" class="btn btn-outline btn-sm">Deactivate</button>
+                                            </form>
+                                        <?php endif; ?>
+                                        <?php if ($status !== 'expired'): ?>
+                                            <form method="post" action="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php">
+                                                <input type="hidden" name="csrf" value="<?= htmlspecialchars((string) $_SESSION['qr_admin_csrf'], ENT_QUOTES, 'UTF-8') ?>">
+                                                <input type="hidden" name="action" value="set_qr_status">
+                                                <input type="hidden" name="code_id" value="<?= (int) $code['code_id'] ?>">
+                                                <input type="hidden" name="status" value="expired">
+                                                <button type="submit" class="btn btn-outline btn-sm">Expire</button>
+                                            </form>
+                                        <?php endif; ?>
+                                    </div>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
+        <?php endif; ?>
+    </div>
+</section>
+
 <section class="qr-panel qr-sessions-panel" style="margin-top:20px;">
     <div class="qr-panel-head">
         <span class="qr-panel-icon"><?= app_icon('users') ?></span>
