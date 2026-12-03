@@ -1,0 +1,9 @@
+User-agent: *
+Disallow: /order/
+Disallow: /order
+Disallow: /modules/
+Disallow: /config/
+Disallow: /includes/
+
+Allow: /assets/
+Allow: /index.php

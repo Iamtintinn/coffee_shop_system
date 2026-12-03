@@ -5,6 +5,25 @@ require_once __DIR__ . '/../../includes/auth.php';
 require_once __DIR__ . '/../../includes/customer_menu.php';
 requireLogin();
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'revoke_qr_session') {
+    if (!hasRole('admin')) {
+        http_response_code(403);
+        exit('Forbidden');
+    }
+    if (!hash_equals((string) ($_SESSION['qr_admin_csrf'] ?? ''), (string) ($_POST['csrf'] ?? ''))) {
+        http_response_code(400);
+        exit('Invalid request.');
+    }
+    qrAccessAdminRevoke((int) ($_POST['session_id'] ?? 0));
+    header('Location: ' . BASE_URL . '/modules/qr_menu/qr_menu.php?revoked=1');
+    exit;
+}
+if (empty($_SESSION['qr_admin_csrf'])) {
+    $_SESSION['qr_admin_csrf'] = bin2hex(random_bytes(32));
+}
+$qrSessions = qrAccessAdminListActive();
+$qrSessionsRevoked = isset($_GET['revoked']);
+
 $page_title = 'QR Menu';
 $menuUrl = customerMenuUrl();
 $qrImageSource = 'data:image/svg+xml;base64,';
@@ -697,6 +716,53 @@ body.qr-menu-page .qr-copy-status.is-error {
         </section>
     </div>
 </div>
+
+<?php if (hasRole('admin')): ?>
+<section class="qr-panel qr-sessions-panel" style="margin-top:20px;">
+    <div class="qr-panel-head">
+        <span class="qr-panel-icon"><?= app_icon('users') ?></span>
+        <div>
+            <h2>QR Session Management</h2>
+            <p>Active one-hour customer device sessions. Session tokens are never displayed.</p>
+        </div>
+    </div>
+    <div class="qr-panel-body">
+        <?php if ($qrSessionsRevoked): ?>
+            <p class="qr-copy-status">The selected session was revoked.</p>
+        <?php endif; ?>
+        <?php if (empty($qrSessions)): ?>
+            <p class="qr-panel-note">No active customer sessions right now.</p>
+        <?php else: ?>
+            <div class="table-responsive">
+                <table class="table align-middle mb-0">
+                    <thead>
+                        <tr><th>Session</th><th>Created</th><th>Expires</th><th>Status</th><th>Requests</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                        <?php foreach ($qrSessions as $session): ?>
+                            <tr>
+                                <td>#<?= (int) $session['session_id'] ?></td>
+                                <td><?= htmlspecialchars(date('M j, g:i A', strtotime((string) $session['created_at']))) ?></td>
+                                <td><?= htmlspecialchars(date('M j, g:i A', strtotime((string) $session['expires_at']))) ?></td>
+                                <td><span class="badge badge-instock">Active</span></td>
+                                <td><?= (int) $session['access_count'] ?></td>
+                                <td>
+                                    <form method="post" action="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php" onsubmit="return confirm('Revoke this customer session?');">
+                                        <input type="hidden" name="csrf" value="<?= htmlspecialchars((string) $_SESSION['qr_admin_csrf'], ENT_QUOTES, 'UTF-8') ?>">
+                                        <input type="hidden" name="action" value="revoke_qr_session">
+                                        <input type="hidden" name="session_id" value="<?= (int) $session['session_id'] ?>">
+                                        <button type="submit" class="btn btn-outline btn-sm">Revoke</button>
+                                    </form>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
+        <?php endif; ?>
+    </div>
+</section>
+<?php endif; ?>
 
 <script>
 (function () {

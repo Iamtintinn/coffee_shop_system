@@ -38,6 +38,19 @@ CREATE TABLE users (
     updated_at TIMESTAMP       DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE qr_sessions (
+    session_id    INT           AUTO_INCREMENT PRIMARY KEY,
+    token_hash    CHAR(64)      NOT NULL UNIQUE,
+    created_at    TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
+    expires_at    TIMESTAMP     NOT NULL,
+    revoked_at    TIMESTAMP     NULL DEFAULT NULL,
+    last_ip       VARCHAR(45)   DEFAULT NULL,
+    access_count  INT           NOT NULL DEFAULT 0,
+    last_seen_at  TIMESTAMP     NULL DEFAULT NULL,
+    KEY idx_qr_sessions_expires (expires_at),
+    KEY idx_qr_sessions_revoked (revoked_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE categories (
     category_id   INT          AUTO_INCREMENT PRIMARY KEY,
     name          VARCHAR(100) NOT NULL UNIQUE,

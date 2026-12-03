@@ -10,12 +10,19 @@ header('Cache-Control: no-store, private');
 
 $qrToken = isset($_GET['t']) && is_string($_GET['t']) ? $_GET['t'] : '';
 if ($qrToken !== '') {
+    if (!qrAccessRateLimit('entry', 15, 300)) {
+        qrAccessDeny('Too many attempts. Please wait a few minutes and scan the official Brew & Bean QR code again.');
+    }
     $qrPayload = qrAccessValidateToken($qrToken);
     if ($qrPayload === null) {
         qrAccessDeny('This menu link is invalid or has expired. Please scan the official Brew & Bean QR code to continue.');
     }
-    qrAccessGrantSession($qrPayload);
-} elseif (!qrAccessSessionValid()) {
+    qrAccessCreateSession();
+    header('Location: ' . BASE_URL . '/order/', true, 303);
+    exit;
+}
+
+if (!qrAccessSessionValid()) {
     qrAccessDeny('Please scan the official Brew & Bean QR code at the café to open the menu.');
 }
 

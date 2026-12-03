@@ -149,30 +149,201 @@ function qrAccessBaseUrl(): string
     return rtrim(BASE_URL, '/') . '/order/';
 }
 
-function qrAccessGrantSession(array $payload): void
+if (!defined('QR_SESSION_COOKIE')) {
+    define('QR_SESSION_COOKIE', 'bb_qr_session');
+}
+
+if (!defined('QR_SESSION_TTL')) {
+    define('QR_SESSION_TTL', 3600);
+}
+
+function qrAccessIsHttps(): bool
 {
-    if (session_status() === PHP_SESSION_NONE) {
+    if (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off') {
+        return true;
+    }
+    return strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+}
+
+function qrAccessClientIp(): string
+{
+    $ip = $_SERVER['REMOTE_ADDR'] ?? '';
+    return is_string($ip) ? substr($ip, 0, 45) : '';
+}
+
+function qrAccessCookiePath(): string
+{
+    $path = parse_url(BASE_URL, PHP_URL_PATH);
+    if (!is_string($path)) {
+        $path = '';
+    }
+    return rtrim($path, '/') . '/order';
+}
+
+function qrAccessCleanupExpired(): void
+{
+    global $pdo;
+    if (!isset($pdo)) {
+        return;
+    }
+    try {
+        $pdo->prepare('DELETE FROM qr_sessions WHERE expires_at < (NOW() - INTERVAL 1 DAY)')->execute();
+    } catch (Throwable $e) {
+    }
+}
+
+function qrAccessCreateSession(): void
+{
+    global $pdo;
+    if (!isset($pdo)) {
         return;
     }
 
-    $_SESSION['customer_menu_access'] = [
-        'v' => QR_ACCESS_VERSION,
-        'exp' => (int) ($payload['exp'] ?? 0),
-    ];
+    $token = bin2hex(random_bytes(32));
+    $hash = hash('sha256', $token);
+    $ttl = QR_SESSION_TTL;
+    $ip = qrAccessClientIp();
+
+    try {
+        $stmt = $pdo->prepare('INSERT INTO qr_sessions (token_hash, expires_at, last_ip, last_seen_at, access_count) VALUES (?, (NOW() + INTERVAL ? SECOND), ?, NOW(), 1)');
+        $stmt->execute([$hash, $ttl, $ip]);
+    } catch (Throwable $e) {
+        error_log('QR session create failed: ' . $e->getMessage());
+    }
+
+    setcookie(QR_SESSION_COOKIE, $token, [
+        'expires' => time() + $ttl,
+        'path' => qrAccessCookiePath(),
+        'secure' => qrAccessIsHttps(),
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+
+    qrAccessCleanupExpired();
+}
+
+function qrAccessReadCookieToken(): ?string
+{
+    $token = $_COOKIE[QR_SESSION_COOKIE] ?? '';
+    return (is_string($token) && preg_match('/^[a-f0-9]{64}$/', $token)) ? $token : null;
+}
+
+function qrAccessValidateSession(): ?array
+{
+    $token = qrAccessReadCookieToken();
+    if ($token === null) {
+        return null;
+    }
+
+    global $pdo;
+    if (!isset($pdo)) {
+        return null;
+    }
+
+    try {
+        $stmt = $pdo->prepare('SELECT session_id, token_hash, created_at, expires_at, revoked_at, last_ip, access_count FROM qr_sessions WHERE token_hash = ? LIMIT 1');
+        $stmt->execute([hash('sha256', $token)]);
+        $row = $stmt->fetch();
+
+        if (!$row || !empty($row['revoked_at'])) {
+            return null;
+        }
+        if (strtotime((string) $row['expires_at']) <= time()) {
+            return null;
+        }
+
+        try {
+            $pdo->prepare('UPDATE qr_sessions SET last_seen_at = NOW(), last_ip = ?, access_count = access_count + 1 WHERE session_id = ?')
+                ->execute([qrAccessClientIp(), (int) $row['session_id']]);
+        } catch (Throwable $e) {
+        }
+
+        return $row;
+    } catch (Throwable $e) {
+        error_log('QR session validate failed: ' . $e->getMessage());
+        return null;
+    }
 }
 
 function qrAccessSessionValid(): bool
 {
-    if (session_status() === PHP_SESSION_NONE) {
+    return qrAccessValidateSession() !== null;
+}
+
+function qrAccessRevokeCurrent(): void
+{
+    $token = qrAccessReadCookieToken();
+    if ($token !== null) {
+        global $pdo;
+        if (isset($pdo)) {
+            try {
+                $pdo->prepare('UPDATE qr_sessions SET revoked_at = NOW() WHERE token_hash = ? AND revoked_at IS NULL')
+                    ->execute([hash('sha256', $token)]);
+            } catch (Throwable $e) {
+            }
+        }
+    }
+
+    setcookie(QR_SESSION_COOKIE, '', [
+        'expires' => time() - 3600,
+        'path' => qrAccessCookiePath(),
+        'secure' => qrAccessIsHttps(),
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+}
+
+function qrAccessRateLimit(string $bucket, int $max, int $window): bool
+{
+    if (session_status() !== PHP_SESSION_ACTIVE) {
+        return true;
+    }
+
+    $key = 'qr_rl_' . $bucket;
+    $now = time();
+    $attempts = $_SESSION[$key] ?? [];
+    if (!is_array($attempts)) {
+        $attempts = [];
+    }
+    $attempts = array_values(array_filter($attempts, static fn ($t) => ($now - (int) $t) < $window));
+
+    if (count($attempts) >= $max) {
+        $_SESSION[$key] = $attempts;
         return false;
     }
 
-    $access = $_SESSION['customer_menu_access'] ?? null;
-    if (!is_array($access)) {
+    $attempts[] = $now;
+    $_SESSION[$key] = $attempts;
+    return true;
+}
+
+function qrAccessAdminListActive(): array
+{
+    global $pdo;
+    if (!isset($pdo)) {
+        return [];
+    }
+    try {
+        $rows = $pdo->query("SELECT session_id, created_at, expires_at, revoked_at, last_ip, access_count, last_seen_at FROM qr_sessions WHERE revoked_at IS NULL AND expires_at > NOW() ORDER BY created_at DESC LIMIT 100")->fetchAll();
+        return is_array($rows) ? $rows : [];
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
+function qrAccessAdminRevoke(int $sessionId): bool
+{
+    global $pdo;
+    if (!isset($pdo) || $sessionId <= 0) {
         return false;
     }
-
-    return (int) ($access['exp'] ?? 0) > time();
+    try {
+        $stmt = $pdo->prepare('UPDATE qr_sessions SET revoked_at = NOW() WHERE session_id = ? AND revoked_at IS NULL');
+        $stmt->execute([$sessionId]);
+        return $stmt->rowCount() > 0;
+    } catch (Throwable $e) {
+        return false;
+    }
 }
 
 function qrAccessDeny(string $message = 'Please scan the official Brew & Bean QR code at the café to open the menu.'): void
