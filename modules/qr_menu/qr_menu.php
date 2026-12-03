@@ -18,10 +18,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'revok
     header('Location: ' . BASE_URL . '/modules/qr_menu/qr_menu.php?revoked=1');
     exit;
 }
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delete_expired_qr_sessions') {
+    if (!hasRole('admin')) {
+        http_response_code(403);
+        exit('Forbidden');
+    }
+    if (!hash_equals((string) ($_SESSION['qr_admin_csrf'] ?? ''), (string) ($_POST['csrf'] ?? ''))) {
+        http_response_code(400);
+        exit('Invalid request.');
+    }
+    qrAccessAdminDeleteExpired();
+    header('Location: ' . BASE_URL . '/modules/qr_menu/qr_menu.php?cleaned=1');
+    exit;
+}
+
 if (empty($_SESSION['qr_admin_csrf'])) {
     $_SESSION['qr_admin_csrf'] = bin2hex(random_bytes(32));
 }
-$qrSessions = qrAccessAdminListActive();
+$qrSessions = qrAccessAdminListAll();
+$qrActiveCount = qrAccessAdminActiveCount();
 $qrSessionsRevoked = isset($_GET['revoked']);
 
 $page_title = 'QR Menu';
@@ -722,37 +737,66 @@ body.qr-menu-page .qr-copy-status.is-error {
     <div class="qr-panel-head">
         <span class="qr-panel-icon"><?= app_icon('users') ?></span>
         <div>
-            <h2>QR Session Management</h2>
-            <p>Active one-hour customer device sessions. Session tokens are never displayed.</p>
+            <h2>Active QR Sessions</h2>
+            <p>One-hour customer device sessions. Session tokens are never displayed.</p>
+        </div>
+        <div style="margin-left:auto;text-align:right;">
+            <span class="badge badge-instock">Active devices</span>
+            <strong style="margin-left:8px;font-size:20px;"><?= (int) $qrActiveCount ?></strong>
         </div>
     </div>
     <div class="qr-panel-body">
         <?php if ($qrSessionsRevoked): ?>
             <p class="qr-copy-status">The selected session was revoked.</p>
         <?php endif; ?>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:12px;">
+            <form method="post" action="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php" onsubmit="return confirm('Delete all expired session records?');">
+                <input type="hidden" name="csrf" value="<?= htmlspecialchars((string) $_SESSION['qr_admin_csrf'], ENT_QUOTES, 'UTF-8') ?>">
+                <input type="hidden" name="action" value="delete_expired_qr_sessions">
+                <button type="submit" class="btn btn-outline btn-sm">Delete expired records</button>
+            </form>
+        </div>
         <?php if (empty($qrSessions)): ?>
-            <p class="qr-panel-note">No active customer sessions right now.</p>
+            <p class="qr-panel-note">No customer sessions yet. Sessions appear here after a customer scans the QR code.</p>
         <?php else: ?>
             <div class="table-responsive">
                 <table class="table align-middle mb-0">
                     <thead>
-                        <tr><th>Session</th><th>Created</th><th>Expires</th><th>Status</th><th>Requests</th><th></th></tr>
+                        <tr><th>Session</th><th>Device / IP</th><th>Created</th><th>Expires</th><th>Status</th><th>Requests</th><th></th></tr>
                     </thead>
                     <tbody>
-                        <?php foreach ($qrSessions as $session): ?>
+                        <?php foreach ($qrSessions as $session):
+                            $sid = (int) $session['session_id'];
+                            $masked = '••••' . substr(str_pad((string) $sid, 6, '0', STR_PAD_LEFT), -4);
+                            $isRevoked = !empty($session['revoked_at']);
+                            $isExpired = strtotime((string) $session['expires_at']) <= time();
+                            if ($isRevoked) {
+                                $statusLabel = 'Revoked';
+                                $statusClass = 'badge-inactive';
+                            } elseif ($isExpired) {
+                                $statusLabel = 'Expired';
+                                $statusClass = 'badge-outstock';
+                            } else {
+                                $statusLabel = 'Active';
+                                $statusClass = 'badge-instock';
+                            }
+                        ?>
                             <tr>
-                                <td>#<?= (int) $session['session_id'] ?></td>
+                                <td><?= htmlspecialchars($masked) ?></td>
+                                <td><?= htmlspecialchars((string) ($session['last_ip'] ?: 'Unknown')) ?></td>
                                 <td><?= htmlspecialchars(date('M j, g:i A', strtotime((string) $session['created_at']))) ?></td>
                                 <td><?= htmlspecialchars(date('M j, g:i A', strtotime((string) $session['expires_at']))) ?></td>
-                                <td><span class="badge badge-instock">Active</span></td>
+                                <td><span class="badge <?= $statusClass ?>"><?= $statusLabel ?></span></td>
                                 <td><?= (int) $session['access_count'] ?></td>
                                 <td>
-                                    <form method="post" action="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php" onsubmit="return confirm('Revoke this customer session?');">
-                                        <input type="hidden" name="csrf" value="<?= htmlspecialchars((string) $_SESSION['qr_admin_csrf'], ENT_QUOTES, 'UTF-8') ?>">
-                                        <input type="hidden" name="action" value="revoke_qr_session">
-                                        <input type="hidden" name="session_id" value="<?= (int) $session['session_id'] ?>">
-                                        <button type="submit" class="btn btn-outline btn-sm">Revoke</button>
-                                    </form>
+                                    <?php if (!$isRevoked && !$isExpired): ?>
+                                        <form method="post" action="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php" onsubmit="return confirm('Revoke this customer session?');">
+                                            <input type="hidden" name="csrf" value="<?= htmlspecialchars((string) $_SESSION['qr_admin_csrf'], ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="hidden" name="action" value="revoke_qr_session">
+                                            <input type="hidden" name="session_id" value="<?= $sid ?>">
+                                            <button type="submit" class="btn btn-outline btn-sm">Revoke</button>
+                                        </form>
+                                    <?php endif; ?>
                                 </td>
                             </tr>
                         <?php endforeach; ?>

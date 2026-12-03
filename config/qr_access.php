@@ -125,16 +125,31 @@ function qrAccessValidateToken(string $token): ?array
     $expiresAt = (int) ($payload['exp'] ?? 0);
     $now = time();
 
-    if ($expiresAt <= $now || $issuedAt > $now + 60) {
+    if ($expiresAt <= $now || ($issuedAt !== 0 && $issuedAt > $now + 60)) {
         return null;
     }
 
     return $payload;
 }
 
+function qrAccessPermanentToken(): string
+{
+    $payload = [
+        'v' => QR_ACCESS_VERSION,
+        'iat' => 0,
+        'exp' => 4102444800,
+        'n' => 'official-menu',
+    ];
+
+    $body = qrAccessBase64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES));
+    $signature = hash_hmac('sha256', $body, qrAccessSecret(), true);
+
+    return $body . '.' . qrAccessBase64UrlEncode($signature);
+}
+
 function qrAccessMenuUrl(int $ttl = QR_ACCESS_TTL): string
 {
-    return qrAccessBaseUrl() . '?t=' . qrAccessIssueToken($ttl);
+    return qrAccessBaseUrl() . '?t=' . qrAccessPermanentToken();
 }
 
 function qrAccessBaseUrl(): string
@@ -241,14 +256,11 @@ function qrAccessValidateSession(): ?array
     }
 
     try {
-        $stmt = $pdo->prepare('SELECT session_id, token_hash, created_at, expires_at, revoked_at, last_ip, access_count FROM qr_sessions WHERE token_hash = ? LIMIT 1');
+        $stmt = $pdo->prepare('SELECT session_id, token_hash, created_at, expires_at, revoked_at, last_ip, access_count FROM qr_sessions WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > NOW() LIMIT 1');
         $stmt->execute([hash('sha256', $token)]);
         $row = $stmt->fetch();
 
-        if (!$row || !empty($row['revoked_at'])) {
-            return null;
-        }
-        if (strtotime((string) $row['expires_at']) <= time()) {
+        if (!$row) {
             return null;
         }
 
@@ -343,6 +355,48 @@ function qrAccessAdminRevoke(int $sessionId): bool
         return $stmt->rowCount() > 0;
     } catch (Throwable $e) {
         return false;
+    }
+}
+
+function qrAccessAdminListAll(): array
+{
+    global $pdo;
+    if (!isset($pdo)) {
+        return [];
+    }
+    try {
+        $rows = $pdo->query("SELECT session_id, created_at, expires_at, revoked_at, last_ip, access_count, last_seen_at FROM qr_sessions ORDER BY created_at DESC LIMIT 200")->fetchAll();
+        return is_array($rows) ? $rows : [];
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
+function qrAccessAdminActiveCount(): int
+{
+    global $pdo;
+    if (!isset($pdo)) {
+        return 0;
+    }
+    try {
+        return (int) $pdo->query("SELECT COUNT(*) FROM qr_sessions WHERE revoked_at IS NULL AND expires_at > NOW()")->fetchColumn();
+    } catch (Throwable $e) {
+        return 0;
+    }
+}
+
+function qrAccessAdminDeleteExpired(): int
+{
+    global $pdo;
+    if (!isset($pdo)) {
+        return 0;
+    }
+    try {
+        $stmt = $pdo->prepare('DELETE FROM qr_sessions WHERE expires_at < NOW()');
+        $stmt->execute();
+        return (int) $stmt->rowCount();
+    } catch (Throwable $e) {
+        return 0;
     }
 }
 
