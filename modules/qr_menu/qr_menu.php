@@ -18,7 +18,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'list_qr
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'revoke_qr_session') {
-    if (!hasRole('admin')) {
+    if (!qrAccessUserIsAdmin()) {
         http_response_code(403);
         exit('Forbidden');
     }
@@ -30,8 +30,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'revok
     header('Location: ' . BASE_URL . '/modules/qr_menu/qr_menu.php?revoked=1');
     exit;
 }
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delete_qr_session') {
+    if (!qrAccessUserIsAdmin()) {
+        http_response_code(403);
+        exit('Forbidden');
+    }
+    if (!hash_equals((string) ($_SESSION['qr_admin_csrf'] ?? ''), (string) ($_POST['csrf'] ?? ''))) {
+        http_response_code(400);
+        exit('Invalid request.');
+    }
+    $removed = qrAccessAdminDeleteSession((int) ($_POST['session_id'] ?? 0));
+    $_SESSION['qr_admin_flash'] = $removed ? 'The selected session was deleted.' : 'The session could not be found.';
+    header('Location: ' . BASE_URL . '/modules/qr_menu/qr_menu.php?deleted=1');
+    exit;
+}
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delete_expired_qr_sessions') {
-    if (!hasRole('admin')) {
+    if (!qrAccessUserIsAdmin()) {
         http_response_code(403);
         exit('Forbidden');
     }
@@ -118,6 +132,16 @@ body.qr-menu-page .qr-header-action:hover {
     color: #fff;
     box-shadow: 0 14px 26px -14px rgba(82, 52, 31, .7);
     transform: translateY(-1px);
+}
+
+body.qr-menu-page .qr-delete-btn {
+    color: #b23b2e;
+    border-color: rgba(178, 59, 46, .35);
+}
+body.qr-menu-page .qr-delete-btn:hover {
+    background: #b23b2e;
+    border-color: #b23b2e;
+    color: #fff;
 }
 
 body.qr-menu-page .qr-layout {
@@ -808,14 +832,24 @@ body.qr-menu-page .qr-copy-status.is-error {
                                 <td><span class="badge <?= $statusClass ?>"><?= htmlspecialchars($statusLabel) ?></span></td>
                                 <td><?= (int) $session['access_count'] ?></td>
                                 <td>
-                                    <?php if ($canRevoke): ?>
+                                    <div style="display:flex;gap:6px;align-items:center;">
+                                        <?php if ($canRevoke): ?>
                                         <form method="post" action="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php" onsubmit="return confirm('Revoke this customer session?');">
                                             <input type="hidden" name="csrf" value="<?= htmlspecialchars((string) $_SESSION['qr_admin_csrf'], ENT_QUOTES, 'UTF-8') ?>">
                                             <input type="hidden" name="action" value="revoke_qr_session">
                                             <input type="hidden" name="session_id" value="<?= $sid ?>">
                                             <button type="submit" class="btn btn-outline btn-sm">Revoke</button>
                                         </form>
-                                    <?php endif; ?>
+                                        <?php endif; ?>
+                                        <form method="post" action="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php" onsubmit="return confirm('Permanently delete this session record?');">
+                                            <input type="hidden" name="csrf" value="<?= htmlspecialchars((string) $_SESSION['qr_admin_csrf'], ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="hidden" name="action" value="delete_qr_session">
+                                            <input type="hidden" name="session_id" value="<?= $sid ?>">
+                                            <button type="submit" class="btn btn-outline btn-sm qr-delete-btn" title="Delete session" aria-label="Delete session">
+                                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                                            </button>
+                                        </form>
+                                    </div>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
@@ -959,12 +993,19 @@ body.qr-menu-page .qr-copy-status.is-error {
             var cls = s.status === 'Active' ? 'badge-instock' : (s.status === 'Expired' ? 'badge-outstock' : 'badge-inactive');
             var action = '';
             if (s.status === 'Active') {
-                action = '<form method="post" action="' + esc(revokeUrl) + '" onsubmit="return confirm(\'Revoke this customer session?\');">'
+                action += '<form method="post" action="' + esc(revokeUrl) + '" onsubmit="return confirm(\'Revoke this customer session?\');">'
                     + '<input type="hidden" name="csrf" value="' + esc(csrf) + '">'
                     + '<input type="hidden" name="action" value="revoke_qr_session">'
                     + '<input type="hidden" name="session_id" value="' + esc(s.session_id) + '">'
                     + '<button type="submit" class="btn btn-outline btn-sm">Revoke</button></form>';
             }
+            action += '<form method="post" action="' + esc(revokeUrl) + '" onsubmit="return confirm(\'Permanently delete this session record?\');">'
+                + '<input type="hidden" name="csrf" value="' + esc(csrf) + '">'
+                + '<input type="hidden" name="action" value="delete_qr_session">'
+                + '<input type="hidden" name="session_id" value="' + esc(s.session_id) + '">'
+                + '<button type="submit" class="btn btn-outline btn-sm qr-delete-btn" title="Delete session" aria-label="Delete session">'
+                + '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>'
+                + '</button></form>';
             html += '<tr>'
                 + '<td>' + esc(maskId(s.session_id)) + '</td>'
                 + ipCell(s)
@@ -972,7 +1013,7 @@ body.qr-menu-page .qr-copy-status.is-error {
                 + '<td>' + esc(fmt(s.expires_display)) + '</td>'
                 + '<td><span class="badge ' + cls + '">' + esc(s.status) + '</span></td>'
                 + '<td>' + esc(s.access_count) + '</td>'
-                + '<td>' + action + '</td>'
+                + '<td><div style="display:flex;gap:6px;align-items:center;">' + action + '</div></td>'
                 + '</tr>';
         });
         body.innerHTML = html;

@@ -22,6 +22,31 @@ function qrAccessTimezone(): DateTimeZone
     return $tz;
 }
 
+function qrAccessEnsureTimezone(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+
+    global $pdo;
+    if (!isset($pdo)) {
+        return;
+    }
+    $done = true;
+    try {
+        $pdo->exec("SET time_zone = '+08:00'");
+    } catch (Throwable $e) {
+        error_log('QR timezone set failed: ' . $e->getMessage());
+    }
+}
+
+function qrAccessUserIsAdmin(): bool
+{
+    $role = isset($_SESSION['role']) && is_string($_SESSION['role']) ? $_SESSION['role'] : '';
+    return $role === 'admin' || $role === 'manager';
+}
+
 function qrAccessFormatDateTime(?string $value, string $format = 'Y-m-d h:i A'): string
 {
     if ($value === null || trim($value) === '') {
@@ -242,6 +267,7 @@ function qrAccessEnsureSchema(): void
     if (!isset($pdo)) {
         return;
     }
+    qrAccessEnsureTimezone();
     try {
         $pdo->exec(
             "CREATE TABLE IF NOT EXISTS qr_sessions (
@@ -408,6 +434,7 @@ function qrAccessAdminRevoke(int $sessionId): bool
     if (!isset($pdo) || $sessionId <= 0) {
         return false;
     }
+    qrAccessEnsureTimezone();
     try {
         $stmt = $pdo->prepare('UPDATE qr_sessions SET revoked_at = NOW() WHERE session_id = ? AND revoked_at IS NULL');
         $stmt->execute([$sessionId]);
@@ -423,6 +450,7 @@ function qrAccessAdminListAll(): array
     if (!isset($pdo)) {
         return [];
     }
+    qrAccessEnsureTimezone();
     try {
         $rows = $pdo->query(
             "SELECT session_id,
@@ -486,6 +514,7 @@ function qrAccessAdminActiveCount(): int
     if (!isset($pdo)) {
         return 0;
     }
+    qrAccessEnsureTimezone();
     try {
         return (int) $pdo->query("SELECT COUNT(*) FROM qr_sessions WHERE revoked_at IS NULL AND expires_at > NOW()")->fetchColumn();
     } catch (Throwable $e) {
@@ -499,6 +528,7 @@ function qrAccessAdminDeleteExpired(): int
     if (!isset($pdo)) {
         return 0;
     }
+    qrAccessEnsureTimezone();
     try {
         $stmt = $pdo->prepare('DELETE FROM qr_sessions WHERE expires_at < NOW() AND revoked_at IS NULL');
         $stmt->execute();
@@ -506,6 +536,23 @@ function qrAccessAdminDeleteExpired(): int
     } catch (Throwable $e) {
         error_log('QR delete expired failed: ' . $e->getMessage());
         return 0;
+    }
+}
+
+function qrAccessAdminDeleteSession(int $sessionId): bool
+{
+    global $pdo;
+    if (!isset($pdo) || $sessionId <= 0) {
+        return false;
+    }
+    qrAccessEnsureTimezone();
+    try {
+        $stmt = $pdo->prepare('DELETE FROM qr_sessions WHERE session_id = ?');
+        $stmt->execute([$sessionId]);
+        return $stmt->rowCount() > 0;
+    } catch (Throwable $e) {
+        error_log('QR delete session failed: ' . $e->getMessage());
+        return false;
     }
 }
 
