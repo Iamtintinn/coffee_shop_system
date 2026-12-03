@@ -383,9 +383,80 @@ $jsVersion = @filemtime(__DIR__ . '/../assets/js/customer-menu.js') ?: '1';
                 </div>
                 <p>Prices are in Philippine Peso. Menu availability may change throughout the day.</p>
                 <span>&copy; <?= date('Y') ?> <?= htmlspecialchars(APP_NAME, ENT_QUOTES, 'UTF-8') ?></span>
+                <a class="menu-footer-privacy" href="<?= BASE_URL ?>/order/privacy.php">Privacy Policy</a>
             </div>
         </footer>
     </div>
+
+    <style>
+    .menu-footer-privacy{color:#6d432a;font-weight:700;font-size:12.5px;text-decoration:underline;text-underline-offset:3px}
+    .privacy-overlay{position:fixed;inset:0;z-index:9999;display:flex;align-items:flex-end;justify-content:center;
+        padding:16px;background:rgba(47,29,19,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);
+        opacity:0;transition:opacity .25s ease}
+    .privacy-overlay[hidden]{display:none}
+    .privacy-overlay.is-visible{opacity:1}
+    .privacy-card{width:100%;max-width:520px;max-height:88vh;overflow:auto;border-radius:22px;padding:26px 24px 22px;
+        background:#fffdf9;border:1px solid rgba(83,54,33,.12);box-shadow:0 30px 70px -30px rgba(55,35,22,.6);
+        transform:translateY(16px);transition:transform .28s ease}
+    .privacy-overlay.is-visible .privacy-card{transform:translateY(0)}
+    .privacy-card-head{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+    .privacy-card-mark{width:44px;height:44px;flex:0 0 auto;padding:3px;border-radius:50%;background:#fff;
+        box-shadow:0 8px 18px -12px rgba(82,52,31,.6)}
+    .privacy-card-mark img{width:100%;height:100%}
+    .privacy-card-kicker{color:#6d432a;font-size:10px;font-weight:800;letter-spacing:.16em;text-transform:uppercase}
+    .privacy-card h2{margin:2px 0 0;color:#2f2118;font-family:"Outfit",sans-serif;font-size:21px;font-weight:800;letter-spacing:-.02em}
+    .privacy-card p{margin:0 0 12px;color:#6f5b49;font-size:13.5px;line-height:1.65}
+    .privacy-card-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:18px}
+    .privacy-btn{flex:1 1 auto;min-height:46px;border:0;border-radius:999px;padding:12px 22px;font-size:14px;font-weight:800;
+        cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;
+        background:linear-gradient(135deg,#6d432a,#a96b43);color:#fff8ec;box-shadow:0 12px 24px -14px rgba(82,52,31,.7);
+        transition:transform .18s ease}
+    .privacy-btn:hover{transform:translateY(-1px)}
+    .privacy-policy-link{flex:0 0 auto;font-size:12.5px;font-weight:700;color:#6d432a;text-decoration:underline;
+        text-underline-offset:3px;padding:8px 4px}
+    @media (max-width:520px){.privacy-overlay{align-items:flex-end;padding:10px}.privacy-card{border-radius:20px;padding:22px 18px 18px}}
+    </style>
+
+    <div class="privacy-overlay" id="privacyNotice" role="dialog" aria-modal="true" aria-labelledby="privacyNoticeTitle" hidden>
+        <div class="privacy-card">
+            <div class="privacy-card-head">
+                <span class="privacy-card-mark"><img src="<?= BASE_URL ?>/assets/images/brew-bean-logo.svg" alt=""></span>
+                <div>
+                    <span class="privacy-card-kicker">Brew &amp; Bean</span>
+                    <h2 id="privacyNoticeTitle">Privacy Notice</h2>
+                </div>
+            </div>
+            <p>“To help maintain the security and proper operation of our online ordering system, we collect limited technical information, such as your device information, browser details, IP address, and session activity. This information is used for system functionality, security monitoring, and prevention of unauthorized access. Your information is handled responsibly in accordance with the Data Privacy Act of 2012.”</p>
+            <div class="privacy-card-actions">
+                <button type="button" class="privacy-btn" id="privacyUnderstood">Understood</button>
+                <a class="privacy-policy-link" href="<?= BASE_URL ?>/order/privacy.php">Privacy Policy</a>
+            </div>
+        </div>
+    </div>
+
+    <script>
+    (function () {
+        'use strict';
+        var KEY = 'bbPrivacyNoticeSeen';
+        var overlay = document.getElementById('privacyNotice');
+        var btn = document.getElementById('privacyUnderstood');
+        if (!overlay || !btn) return;
+
+        function dismiss() {
+            try { window.sessionStorage.setItem(KEY, '1'); } catch (e) {}
+            overlay.classList.remove('is-visible');
+            window.setTimeout(function () { overlay.hidden = true; }, 260);
+        }
+
+        var seen = false;
+        try { seen = window.sessionStorage.getItem(KEY) === '1'; } catch (e) {}
+        if (!seen) {
+            overlay.hidden = false;
+            window.requestAnimationFrame(function () { overlay.classList.add('is-visible'); });
+            btn.addEventListener('click', dismiss);
+        }
+    })();
+    </script>
 
     <script>window.customerOrderConfig = <?= json_encode([
         'csrfToken' => $csrfToken,

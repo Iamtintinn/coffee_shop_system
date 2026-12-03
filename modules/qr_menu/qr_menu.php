@@ -14,6 +14,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'list_qr
         $isRevoked = !empty($row['revoked_at']);
         $isExpired = strtotime((string) $row['expires_at']) <= $now;
         $row['status'] = $isRevoked ? 'Revoked' : ($isExpired ? 'Expired' : 'Active');
+        $row['created_display'] = qrAccessFormatDateTime($row['created_at'] ?? null);
+        $row['expires_display'] = qrAccessFormatDateTime($row['expires_at'] ?? null);
+        $row['last_seen_display'] = qrAccessFormatDateTime($row['last_seen_at'] ?? null);
     }
     unset($row);
     echo json_encode([
@@ -803,8 +806,8 @@ body.qr-menu-page .qr-copy-status.is-error {
                             <tr>
                                 <td><?= htmlspecialchars($masked) ?></td>
                                 <td><?= htmlspecialchars((string) ($session['last_ip'] ?: 'Unknown')) ?></td>
-                                <td><?= htmlspecialchars(date('M j, g:i A', strtotime((string) $session['created_at']))) ?></td>
-                                <td><?= htmlspecialchars(date('M j, g:i A', strtotime((string) $session['expires_at']))) ?></td>
+                                <td><?= htmlspecialchars(qrAccessFormatDateTime($session['created_at'] ?? null)) ?></td>
+                                <td><?= htmlspecialchars(qrAccessFormatDateTime($session['expires_at'] ?? null)) ?></td>
                                 <td><span class="badge <?= $statusClass ?>"><?= $statusLabel ?></span></td>
                                 <td><?= (int) $session['access_count'] ?></td>
                                 <td>
@@ -908,9 +911,7 @@ body.qr-menu-page .qr-copy-status.is-error {
 
     function fmt(value) {
         if (!value) return '\u2014';
-        var d = new Date(String(value).replace(' ', 'T'));
-        if (isNaN(d.getTime())) return esc(value);
-        return d.toLocaleString('en-PH', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true });
+        return String(value);
     }
 
     function render(data) {
@@ -933,8 +934,8 @@ body.qr-menu-page .qr-copy-status.is-error {
             html += '<tr>'
                 + '<td>' + esc(maskId(s.session_id)) + '</td>'
                 + '<td>' + esc(s.last_ip || 'Unknown') + '</td>'
-                + '<td>' + esc(fmt(s.created_at)) + '</td>'
-                + '<td>' + esc(fmt(s.expires_at)) + '</td>'
+                + '<td>' + esc(fmt(s.created_display)) + '</td>'
+                + '<td>' + esc(fmt(s.expires_display)) + '</td>'
                 + '<td><span class="badge ' + cls + '">' + esc(s.status) + '</span></td>'
                 + '<td>' + esc(s.access_count) + '</td>'
                 + '<td>' + action + '</td>'

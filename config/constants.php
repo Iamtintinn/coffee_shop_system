@@ -11,3 +11,6 @@ if (in_array($requestHost, ['brewandbean.site.je', 'www.brewandbean.site.je'], t
 define('APP_NAME', 'Brew & Bean');
 define('APP_TAGLINE', 'Brewing Excellence');
 define('UPLOAD_PATH', __DIR__ . '/../uploads');
+
+define('APP_TIMEZONE', 'Asia/Manila');
+date_default_timezone_set(APP_TIMEZONE);

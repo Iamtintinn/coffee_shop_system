@@ -13,6 +13,29 @@ if (!defined('QR_ACCESS_FALLBACK_SECRET')) {
     define('QR_ACCESS_FALLBACK_SECRET', '9f4c1a7e5b2d8406c3f19e7a4b6d2058e1c9a3f7b5d204e8c6a1f3b7d9e2c4a5806b3d1e5f9a2c6408d7b1e3f5a9c2d4');
 }
 
+function qrAccessTimezone(): DateTimeZone
+{
+    static $tz = null;
+    if ($tz === null) {
+        $tz = new DateTimeZone(defined('APP_TIMEZONE') ? APP_TIMEZONE : 'Asia/Manila');
+    }
+    return $tz;
+}
+
+function qrAccessFormatDateTime(?string $value, string $format = 'Y-m-d h:i A'): string
+{
+    if ($value === null || trim($value) === '') {
+        return '—';
+    }
+
+    try {
+        $dt = new DateTimeImmutable($value, qrAccessTimezone());
+        return $dt->format($format);
+    } catch (Throwable $e) {
+        return '—';
+    }
+}
+
 function qrAccessBase64UrlEncode(string $data): string
 {
     return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');

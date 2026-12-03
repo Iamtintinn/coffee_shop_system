@@ -34,3 +34,9 @@ try {
     error_log($e->getMessage());
     die('Database connection failed. Please try again later.');
 }
+
+try {
+    $pdo->exec("SET time_zone = '+08:00'");
+} catch (Throwable $e) {
+    error_log('DB timezone set failed: ' . $e->getMessage());
+}
