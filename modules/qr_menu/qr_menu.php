@@ -927,21 +927,23 @@ body.qr-menu-page .qr-copy-status.is-error {
             var original = generateButton.innerHTML;
             generateButton.disabled = true;
             generateButton.textContent = 'Generating...';
-            fetch('qr_image.php?ts=' + Date.now(), { cache: 'no-store' })
+            fetch('qr_image.php?action=generate', { cache: 'no-store' })
                 .then(function (r) {
                     if (!r.ok) throw new Error('failed');
-                    return r.blob();
+                    return r.json();
                 })
-                .then(function (blob) {
-                    var reader = new FileReader();
-                    reader.onload = function () {
-                        qrImage.src = reader.result;
-                        showStatus('QR code regenerated.', false);
-                    };
-                    reader.readAsDataURL(blob);
+                .then(function (data) {
+                    if (!data || !data.svg) throw new Error('failed');
+                    qrImage.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(data.svg)));
+                    if (menuUrlInput && data.url) menuUrlInput.value = data.url;
+                    var urlLabel = document.querySelector('.qr-preview-url');
+                    if (urlLabel && data.url) urlLabel.textContent = data.url;
+                    var openLink = document.querySelector('.qr-actions a[target="_blank"]');
+                    if (openLink && data.url) openLink.href = data.url;
+                    showStatus('New QR code generated. The previous QR code is now invalid.', false);
                 })
                 .catch(function () {
-                    showStatus('Could not regenerate the QR code. Please try again.', true);
+                    showStatus('Could not generate a new QR code. Please try again.', true);
                 })
                 .then(function () {
                     generateButton.disabled = false;

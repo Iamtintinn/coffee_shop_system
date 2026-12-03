@@ -177,22 +177,75 @@ function qrAccessValidateToken(string $token): ?array
         return null;
     }
 
+    if (!hash_equals(qrAccessCurrentToken(), $token)) {
+        return null;
+    }
+
     return $payload;
 }
 
-function qrAccessPermanentToken(): string
+function qrAccessTokenFile(): string
+{
+    return __DIR__ . '/qr_menu_token.key';
+}
+
+function qrAccessBuildToken(string $nonce): string
 {
     $payload = [
         'v' => QR_ACCESS_VERSION,
         'iat' => 0,
         'exp' => 4102444800,
-        'n' => 'official-menu',
+        'n' => $nonce,
     ];
 
     $body = qrAccessBase64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES));
     $signature = hash_hmac('sha256', $body, qrAccessSecret(), true);
 
     return $body . '.' . qrAccessBase64UrlEncode($signature);
+}
+
+function qrAccessCurrentToken(): string
+{
+    global $qrAccessTokenCache;
+    if (is_string($qrAccessTokenCache) && $qrAccessTokenCache !== '') {
+        return $qrAccessTokenCache;
+    }
+
+    $file = qrAccessTokenFile();
+    if (is_file($file) && is_readable($file)) {
+        $stored = @file_get_contents($file);
+        if (is_string($stored)) {
+            $stored = trim($stored);
+            if ($stored !== '' && strpos($stored, '.') !== false) {
+                $qrAccessTokenCache = $stored;
+                return $stored;
+            }
+        }
+    }
+
+    $token = qrAccessBuildToken(bin2hex(random_bytes(16)));
+    @file_put_contents($file, $token, LOCK_EX);
+    @chmod($file, 0600);
+    $qrAccessTokenCache = $token;
+    return $token;
+}
+
+function qrAccessIssueMenuToken(): string
+{
+    global $qrAccessTokenCache;
+
+    $token = qrAccessBuildToken(bin2hex(random_bytes(16)));
+    $file = qrAccessTokenFile();
+    @file_put_contents($file, $token, LOCK_EX);
+    @chmod($file, 0600);
+    $qrAccessTokenCache = $token;
+
+    return $token;
+}
+
+function qrAccessPermanentToken(): string
+{
+    return qrAccessCurrentToken();
 }
 
 function qrAccessMenuUrl(int $ttl = QR_ACCESS_TTL): string
