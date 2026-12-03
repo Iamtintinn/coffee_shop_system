@@ -5,6 +5,25 @@ require_once __DIR__ . '/../../includes/auth.php';
 require_once __DIR__ . '/../../includes/customer_menu.php';
 requireLogin();
 
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'list_qr_sessions') {
+    header('Content-Type: application/json; charset=utf-8');
+    $rows = qrAccessAdminListAll();
+    $active = qrAccessAdminActiveCount();
+    $now = time();
+    foreach ($rows as &$row) {
+        $isRevoked = !empty($row['revoked_at']);
+        $isExpired = strtotime((string) $row['expires_at']) <= $now;
+        $row['status'] = $isRevoked ? 'Revoked' : ($isExpired ? 'Expired' : 'Active');
+    }
+    unset($row);
+    echo json_encode([
+        'success' => true,
+        'active' => $active,
+        'sessions' => $rows,
+    ], JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'revoke_qr_session') {
     if (!hasRole('admin')) {
         http_response_code(403);
@@ -742,7 +761,7 @@ body.qr-menu-page .qr-copy-status.is-error {
         </div>
         <div style="margin-left:auto;text-align:right;">
             <span class="badge badge-instock">Active devices</span>
-            <strong style="margin-left:8px;font-size:20px;"><?= (int) $qrActiveCount ?></strong>
+            <strong id="qrActiveCount" style="margin-left:8px;font-size:20px;"><?= (int) $qrActiveCount ?></strong>
         </div>
     </div>
     <div class="qr-panel-body">
@@ -764,7 +783,7 @@ body.qr-menu-page .qr-copy-status.is-error {
                     <thead>
                         <tr><th>Session</th><th>Device / IP</th><th>Created</th><th>Expires</th><th>Status</th><th>Requests</th><th></th></tr>
                     </thead>
-                    <tbody>
+                    <tbody id="qrSessionsBody">
                         <?php foreach ($qrSessions as $session):
                             $sid = (int) $session['session_id'];
                             $masked = '••••' . substr(str_pad((string) $sid, 6, '0', STR_PAD_LEFT), -4);
@@ -862,6 +881,77 @@ body.qr-menu-page .qr-copy-status.is-error {
             window.print();
         });
     }
+})();
+</script>
+
+<script>
+(function () {
+    'use strict';
+    var body = document.getElementById('qrSessionsBody');
+    var countEl = document.getElementById('qrActiveCount');
+    if (!body) return;
+
+    var csrf = <?= json_encode((string) ($_SESSION['qr_admin_csrf'] ?? '')) ?>;
+    var revokeUrl = <?= json_encode(BASE_URL . '/modules/qr_menu/qr_menu.php') ?>;
+    var listUrl = <?= json_encode(BASE_URL . '/modules/qr_menu/qr_menu.php?action=list_qr_sessions') ?>;
+
+    function esc(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+
+    function maskId(id) {
+        var padded = String(id).padStart(6, '0');
+        return '\u2022\u2022\u2022\u2022' + padded.slice(-4);
+    }
+
+    function fmt(value) {
+        if (!value) return '\u2014';
+        var d = new Date(String(value).replace(' ', 'T'));
+        if (isNaN(d.getTime())) return esc(value);
+        return d.toLocaleString('en-PH', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true });
+    }
+
+    function render(data) {
+        if (countEl) countEl.textContent = data.active;
+        if (!data.sessions || !data.sessions.length) {
+            body.innerHTML = '<tr><td colspan="7"><p class="qr-panel-note">No customer sessions yet. Sessions appear here after a customer scans the QR code.</p></td></tr>';
+            return;
+        }
+        var html = '';
+        data.sessions.forEach(function (s) {
+            var cls = s.status === 'Active' ? 'badge-instock' : (s.status === 'Expired' ? 'badge-outstock' : 'badge-inactive');
+            var action = '';
+            if (s.status === 'Active') {
+                action = '<form method="post" action="' + esc(revokeUrl) + '" onsubmit="return confirm(\'Revoke this customer session?\');">'
+                    + '<input type="hidden" name="csrf" value="' + esc(csrf) + '">'
+                    + '<input type="hidden" name="action" value="revoke_qr_session">'
+                    + '<input type="hidden" name="session_id" value="' + esc(s.session_id) + '">'
+                    + '<button type="submit" class="btn btn-outline btn-sm">Revoke</button></form>';
+            }
+            html += '<tr>'
+                + '<td>' + esc(maskId(s.session_id)) + '</td>'
+                + '<td>' + esc(s.last_ip || 'Unknown') + '</td>'
+                + '<td>' + esc(fmt(s.created_at)) + '</td>'
+                + '<td>' + esc(fmt(s.expires_at)) + '</td>'
+                + '<td><span class="badge ' + cls + '">' + esc(s.status) + '</span></td>'
+                + '<td>' + esc(s.access_count) + '</td>'
+                + '<td>' + action + '</td>'
+                + '</tr>';
+        });
+        body.innerHTML = html;
+    }
+
+    function poll() {
+        fetch(listUrl, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+            .then(function (r) { return r.json(); })
+            .then(function (data) { if (data && data.success) render(data); })
+            .catch(function () {});
+    }
+
+    poll();
+    window.setInterval(poll, 5000);
 })();
 </script>
 

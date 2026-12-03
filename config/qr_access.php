@@ -207,12 +207,46 @@ function qrAccessCleanupExpired(): void
     }
 }
 
+function qrAccessEnsureSchema(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+
+    global $pdo;
+    if (!isset($pdo)) {
+        return;
+    }
+    try {
+        $pdo->exec(
+            "CREATE TABLE IF NOT EXISTS qr_sessions (
+                session_id INT AUTO_INCREMENT PRIMARY KEY,
+                token_hash CHAR(64) NOT NULL UNIQUE,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                expires_at TIMESTAMP NOT NULL,
+                revoked_at TIMESTAMP NULL DEFAULT NULL,
+                last_ip VARCHAR(45) DEFAULT NULL,
+                access_count INT NOT NULL DEFAULT 0,
+                last_seen_at TIMESTAMP NULL DEFAULT NULL,
+                KEY idx_qr_sessions_expires (expires_at),
+                KEY idx_qr_sessions_revoked (revoked_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+    } catch (Throwable $e) {
+        error_log('QR schema ensure failed: ' . $e->getMessage());
+    }
+}
+
 function qrAccessCreateSession(): void
 {
     global $pdo;
     if (!isset($pdo)) {
         return;
     }
+
+    qrAccessEnsureSchema();
 
     $token = bin2hex(random_bytes(32));
     $hash = hash('sha256', $token);
@@ -254,6 +288,8 @@ function qrAccessValidateSession(): ?array
     if (!isset($pdo)) {
         return null;
     }
+
+    qrAccessEnsureSchema();
 
     try {
         $stmt = $pdo->prepare('SELECT session_id, token_hash, created_at, expires_at, revoked_at, last_ip, access_count FROM qr_sessions WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > NOW() LIMIT 1');
