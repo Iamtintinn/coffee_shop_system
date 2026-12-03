@@ -9,16 +9,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'list_qr
     header('Content-Type: application/json; charset=utf-8');
     $rows = qrAccessAdminListAll();
     $active = qrAccessAdminActiveCount();
-    $now = time();
-    foreach ($rows as &$row) {
-        $isRevoked = !empty($row['revoked_at']);
-        $isExpired = strtotime((string) $row['expires_at']) <= $now;
-        $row['status'] = $isRevoked ? 'Revoked' : ($isExpired ? 'Expired' : 'Active');
-        $row['created_display'] = qrAccessFormatDateTime($row['created_at'] ?? null);
-        $row['expires_display'] = qrAccessFormatDateTime($row['expires_at'] ?? null);
-        $row['last_seen_display'] = qrAccessFormatDateTime($row['last_seen_at'] ?? null);
-    }
-    unset($row);
     echo json_encode([
         'success' => true,
         'active' => $active,
@@ -49,7 +39,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delet
         http_response_code(400);
         exit('Invalid request.');
     }
-    qrAccessAdminDeleteExpired();
+    $deleted = qrAccessAdminDeleteExpired();
+    $_SESSION['qr_admin_flash'] = $deleted > 0
+        ? ('Deleted ' . $deleted . ' expired session' . ($deleted === 1 ? '' : 's') . '.')
+        : 'There are no expired sessions to delete.';
     header('Location: ' . BASE_URL . '/modules/qr_menu/qr_menu.php?cleaned=1');
     exit;
 }
@@ -771,11 +764,15 @@ body.qr-menu-page .qr-copy-status.is-error {
         <?php if ($qrSessionsRevoked): ?>
             <p class="qr-copy-status">The selected session was revoked.</p>
         <?php endif; ?>
+        <?php if (!empty($_SESSION['qr_admin_flash'])): ?>
+            <p class="qr-copy-status"><?= htmlspecialchars((string) $_SESSION['qr_admin_flash'], ENT_QUOTES, 'UTF-8') ?></p>
+            <?php unset($_SESSION['qr_admin_flash']); ?>
+        <?php endif; ?>
         <div style="display:flex;justify-content:flex-end;margin-bottom:12px;">
-            <form method="post" action="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php" onsubmit="return confirm('Delete all expired session records?');">
+            <form method="post" action="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php" onsubmit="return confirm('Delete all expired session records? Active and revoked sessions are kept.');">
                 <input type="hidden" name="csrf" value="<?= htmlspecialchars((string) $_SESSION['qr_admin_csrf'], ENT_QUOTES, 'UTF-8') ?>">
                 <input type="hidden" name="action" value="delete_expired_qr_sessions">
-                <button type="submit" class="btn btn-outline btn-sm">Delete expired records</button>
+                <button type="submit" class="btn btn-outline btn-sm">Delete Expired Sessions</button>
             </form>
         </div>
         <?php if (empty($qrSessions)): ?>
@@ -790,28 +787,28 @@ body.qr-menu-page .qr-copy-status.is-error {
                         <?php foreach ($qrSessions as $session):
                             $sid = (int) $session['session_id'];
                             $masked = '••••' . substr(str_pad((string) $sid, 6, '0', STR_PAD_LEFT), -4);
-                            $isRevoked = !empty($session['revoked_at']);
-                            $isExpired = strtotime((string) $session['expires_at']) <= time();
-                            if ($isRevoked) {
-                                $statusLabel = 'Revoked';
-                                $statusClass = 'badge-inactive';
-                            } elseif ($isExpired) {
-                                $statusLabel = 'Expired';
-                                $statusClass = 'badge-outstock';
-                            } else {
-                                $statusLabel = 'Active';
-                                $statusClass = 'badge-instock';
-                            }
+                            $statusLabel = (string) ($session['status'] ?? 'Active');
+                            $statusClass = $statusLabel === 'Active' ? 'badge-instock' : ($statusLabel === 'Expired' ? 'badge-outstock' : 'badge-inactive');
+                            $fullIp = (string) ($session['last_ip'] ?: 'Unknown');
+                            $maskedIp = qrAccessMaskIp($fullIp);
+                            $canRevoke = $statusLabel === 'Active';
                         ?>
                             <tr>
                                 <td><?= htmlspecialchars($masked) ?></td>
-                                <td><?= htmlspecialchars((string) ($session['last_ip'] ?: 'Unknown')) ?></td>
-                                <td><?= htmlspecialchars(qrAccessFormatDateTime($session['created_at'] ?? null)) ?></td>
-                                <td><?= htmlspecialchars(qrAccessFormatDateTime($session['expires_at'] ?? null)) ?></td>
-                                <td><span class="badge <?= $statusClass ?>"><?= $statusLabel ?></span></td>
+                                <td>
+                                    <span class="qr-ip" data-full-ip="<?= htmlspecialchars($fullIp, ENT_QUOTES, 'UTF-8') ?>">
+                                        <span class="qr-ip-masked"><?= htmlspecialchars($maskedIp) ?></span>
+                                    </span>
+                                    <?php if ($fullIp !== 'Unknown'): ?>
+                                        <button type="button" class="btn btn-outline btn-sm qr-ip-toggle" aria-pressed="false">Reveal</button>
+                                    <?php endif; ?>
+                                </td>
+                                <td><?= htmlspecialchars((string) ($session['created_display'] ?: '—')) ?></td>
+                                <td><?= htmlspecialchars((string) ($session['expires_display'] ?: '—')) ?></td>
+                                <td><span class="badge <?= $statusClass ?>"><?= htmlspecialchars($statusLabel) ?></span></td>
                                 <td><?= (int) $session['access_count'] ?></td>
                                 <td>
-                                    <?php if (!$isRevoked && !$isExpired): ?>
+                                    <?php if ($canRevoke): ?>
                                         <form method="post" action="<?= BASE_URL ?>/modules/qr_menu/qr_menu.php" onsubmit="return confirm('Revoke this customer session?');">
                                             <input type="hidden" name="csrf" value="<?= htmlspecialchars((string) $_SESSION['qr_admin_csrf'], ENT_QUOTES, 'UTF-8') ?>">
                                             <input type="hidden" name="action" value="revoke_qr_session">
@@ -914,6 +911,43 @@ body.qr-menu-page .qr-copy-status.is-error {
         return String(value);
     }
 
+    function maskIp(ip) {
+        ip = String(ip == null ? '' : ip).trim();
+        if (!ip || ip === 'Unknown') return 'Unknown';
+        if (ip.indexOf(':') !== -1) {
+            return ip.split(':').slice(0, 2).join(':') + ':\u2022\u2022\u2022\u2022';
+        }
+        var p = ip.split('.');
+        if (p.length === 4) return p[0] + '.' + p[1] + '.\u2022\u2022\u2022.\u2022\u2022\u2022';
+        return '\u2022\u2022\u2022\u2022';
+    }
+
+    function ipCell(s) {
+        var full = s.last_ip || 'Unknown';
+        if (full === 'Unknown') return '<td>Unknown</td>';
+        return '<td><span class="qr-ip" data-full-ip="' + esc(full) + '">'
+            + '<span class="qr-ip-masked">' + esc(maskIp(full)) + '</span></span>'
+            + ' <button type="button" class="btn btn-outline btn-sm qr-ip-toggle" aria-pressed="false">Reveal</button></td>';
+    }
+
+    document.addEventListener('click', function (event) {
+        var btn = event.target.closest ? event.target.closest('.qr-ip-toggle') : null;
+        if (!btn) return;
+        var holder = btn.parentNode.querySelector('.qr-ip');
+        if (!holder) return;
+        var masked = holder.querySelector('.qr-ip-masked');
+        var revealed = btn.getAttribute('aria-pressed') === 'true';
+        if (revealed) {
+            masked.textContent = maskIp(holder.getAttribute('data-full-ip'));
+            btn.textContent = 'Reveal';
+            btn.setAttribute('aria-pressed', 'false');
+        } else {
+            masked.textContent = holder.getAttribute('data-full-ip');
+            btn.textContent = 'Hide';
+            btn.setAttribute('aria-pressed', 'true');
+        }
+    });
+
     function render(data) {
         if (countEl) countEl.textContent = data.active;
         if (!data.sessions || !data.sessions.length) {
@@ -933,7 +967,7 @@ body.qr-menu-page .qr-copy-status.is-error {
             }
             html += '<tr>'
                 + '<td>' + esc(maskId(s.session_id)) + '</td>'
-                + '<td>' + esc(s.last_ip || 'Unknown') + '</td>'
+                + ipCell(s)
                 + '<td>' + esc(fmt(s.created_display)) + '</td>'
                 + '<td>' + esc(fmt(s.expires_display)) + '</td>'
                 + '<td><span class="badge ' + cls + '">' + esc(s.status) + '</span></td>'

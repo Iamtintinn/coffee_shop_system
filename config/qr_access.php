@@ -424,11 +424,60 @@ function qrAccessAdminListAll(): array
         return [];
     }
     try {
-        $rows = $pdo->query("SELECT session_id, created_at, expires_at, revoked_at, last_ip, access_count, last_seen_at FROM qr_sessions ORDER BY created_at DESC LIMIT 200")->fetchAll();
-        return is_array($rows) ? $rows : [];
+        $rows = $pdo->query(
+            "SELECT session_id,
+                    DATE_FORMAT(created_at, '%Y-%m-%d %h:%i %p') AS created_display,
+                    DATE_FORMAT(expires_at, '%Y-%m-%d %h:%i %p') AS expires_display,
+                    DATE_FORMAT(last_seen_at, '%Y-%m-%d %h:%i %p') AS last_seen_display,
+                    last_ip,
+                    access_count,
+                    (revoked_at IS NOT NULL) AS is_revoked,
+                    (revoked_at IS NULL AND expires_at <= NOW()) AS is_expired
+             FROM qr_sessions
+             ORDER BY created_at DESC
+             LIMIT 200"
+        )->fetchAll();
+
+        if (!is_array($rows)) {
+            return [];
+        }
+
+        foreach ($rows as &$row) {
+            $revoked = (int) ($row['is_revoked'] ?? 0) === 1;
+            $expired = (int) ($row['is_expired'] ?? 0) === 1;
+            $row['status'] = $revoked ? 'Revoked' : ($expired ? 'Expired' : 'Active');
+            $row['created_display'] = $row['created_display'] ?: '—';
+            $row['expires_display'] = $row['expires_display'] ?: '—';
+            $row['last_seen_display'] = $row['last_seen_display'] ?: '—';
+        }
+        unset($row);
+
+        return $rows;
     } catch (Throwable $e) {
+        error_log('QR admin list failed: ' . $e->getMessage());
         return [];
     }
+}
+
+function qrAccessMaskIp(?string $ip): string
+{
+    $ip = trim((string) $ip);
+    if ($ip === '' || $ip === 'Unknown') {
+        return 'Unknown';
+    }
+
+    if (strpos($ip, ':') !== false) {
+        $parts = explode(':', $ip);
+        $keep = array_slice($parts, 0, 2);
+        return implode(':', $keep) . ':••••';
+    }
+
+    $parts = explode('.', $ip);
+    if (count($parts) === 4) {
+        return $parts[0] . '.' . $parts[1] . '.•••.•••';
+    }
+
+    return '••••';
 }
 
 function qrAccessAdminActiveCount(): int
@@ -451,10 +500,11 @@ function qrAccessAdminDeleteExpired(): int
         return 0;
     }
     try {
-        $stmt = $pdo->prepare('DELETE FROM qr_sessions WHERE expires_at < NOW()');
+        $stmt = $pdo->prepare('DELETE FROM qr_sessions WHERE expires_at < NOW() AND revoked_at IS NULL');
         $stmt->execute();
         return (int) $stmt->rowCount();
     } catch (Throwable $e) {
+        error_log('QR delete expired failed: ' . $e->getMessage());
         return 0;
     }
 }
