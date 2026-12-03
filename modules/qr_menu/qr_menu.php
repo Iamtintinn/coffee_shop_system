@@ -718,7 +718,11 @@ body.qr-menu-page .qr-copy-status.is-error {
                 </div>
 
                 <div class="qr-actions">
-                    <a class="qr-action qr-action-primary" href="qr_image.php?download=1" download="brew-and-bean-menu-qr.svg">
+                    <button type="button" class="qr-action qr-action-primary" id="generateQr">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
+                        Generate New QR Code
+                    </button>
+                    <a class="qr-action qr-action-outline" href="qr_image.php?download=1" download="brew-and-bean-menu-qr.svg">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                         Download QR
                     </a>
@@ -869,6 +873,8 @@ body.qr-menu-page .qr-copy-status.is-error {
     var menuUrlInput = document.getElementById('menuUrlInput');
     var copyStatus = document.getElementById('copyStatus');
     var printButton = document.getElementById('printQr');
+    var generateButton = document.getElementById('generateQr');
+    var qrImage = document.querySelector('.qr-code-shell img');
 
     function showStatus(message, isError) {
         if (!copyStatus) return;
@@ -913,6 +919,34 @@ body.qr-menu-page .qr-copy-status.is-error {
     if (printButton) {
         printButton.addEventListener('click', function () {
             window.print();
+        });
+    }
+
+    if (generateButton && qrImage) {
+        generateButton.addEventListener('click', function () {
+            var original = generateButton.innerHTML;
+            generateButton.disabled = true;
+            generateButton.textContent = 'Generating...';
+            fetch('qr_image.php?ts=' + Date.now(), { cache: 'no-store' })
+                .then(function (r) {
+                    if (!r.ok) throw new Error('failed');
+                    return r.blob();
+                })
+                .then(function (blob) {
+                    var reader = new FileReader();
+                    reader.onload = function () {
+                        qrImage.src = reader.result;
+                        showStatus('QR code regenerated.', false);
+                    };
+                    reader.readAsDataURL(blob);
+                })
+                .catch(function () {
+                    showStatus('Could not regenerate the QR code. Please try again.', true);
+                })
+                .then(function () {
+                    generateButton.disabled = false;
+                    generateButton.innerHTML = original;
+                });
         });
     }
 })();
