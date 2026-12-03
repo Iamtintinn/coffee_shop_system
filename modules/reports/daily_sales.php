@@ -580,38 +580,309 @@ try {
     error_log('Daily sales report options error: ' . $e->getMessage());
 }
 
+function fetchExportItemRows(PDO $pdo, array $range, array $options): array
+{
+    $filter = buildSalesWhere($range, $options);
+
+    $stmt = $pdo->prepare("
+        SELECT t.transaction_id, t.receipt_number, t.created_at AS paid_at,
+               t.amount, t.subtotal_amount, t.discount_type, t.discount_amount,
+               t.vat_amount, t.payment_method, t.payment_status, t.reference_number,
+               t.cash_received, t.change_due,
+               o.order_id, o.order_number, o.status AS order_status, o.customer_name,
+               COALESCE(NULLIF(o.customer_phone, ''), NULLIF(cust.phone, '')) AS customer_phone,
+               u.full_name AS cashier_name,
+               oi.product_name, oi.quantity, oi.price,
+               COALESCE(c.name, 'Uncategorized') AS category_name
+        FROM transactions t
+        INNER JOIN orders o ON o.order_id = t.order_id
+        LEFT JOIN users u ON u.user_id = o.user_id
+        LEFT JOIN customers cust ON cust.customer_id = o.customer_id
+        LEFT JOIN order_items oi ON oi.order_id = t.order_id
+        LEFT JOIN products p ON p.product_id = oi.product_id
+        LEFT JOIN categories c ON c.category_id = p.category_id
+        WHERE {$filter['sql']}
+        ORDER BY t.created_at DESC, t.transaction_id DESC, oi.order_item_id ASC
+    ");
+    $stmt->execute($filter['params']);
+
+    return $stmt->fetchAll();
+}
+
+function fetchExportStatusCounts(PDO $pdo, array $range): array
+{
+    $start = $range['start'] . ' 00:00:00';
+    $end = $range['end'] . ' 23:59:59';
+
+    $stmt = $pdo->prepare("
+        SELECT
+            COALESCE(SUM(CASE WHEN t.payment_status = 'paid' THEN 1 ELSE 0 END), 0) AS paid_tx,
+            COALESCE(SUM(CASE WHEN t.payment_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_tx,
+            COALESCE(SUM(CASE WHEN t.payment_status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_tx
+        FROM transactions t
+        INNER JOIN orders o ON o.order_id = t.order_id
+        WHERE o.status <> 'cancelled' AND t.created_at >= ? AND t.created_at <= ?
+    ");
+    $stmt->execute([$start, $end]);
+    $row = $stmt->fetch() ?: [];
+
+    $cancelledStmt = $pdo->prepare("
+        SELECT COUNT(*) FROM orders WHERE status = 'cancelled' AND created_at >= ? AND created_at <= ?
+    ");
+    $cancelledStmt->execute([$start, $end]);
+
+    return [
+        'paid' => (int) ($row['paid_tx'] ?? 0),
+        'pending' => (int) ($row['pending_tx'] ?? 0),
+        'failed' => (int) ($row['failed_tx'] ?? 0),
+        'cancelled_orders' => (int) $cancelledStmt->fetchColumn(),
+    ];
+}
+
+function fetchExportAmountExtremes(PDO $pdo, array $range, array $options): array
+{
+    $filter = buildSalesWhere($range, $options);
+
+    $stmt = $pdo->prepare("
+        SELECT COALESCE(MAX(t.amount), 0) AS highest, COALESCE(MIN(t.amount), 0) AS lowest
+        FROM transactions t
+        INNER JOIN orders o ON o.order_id = t.order_id
+        LEFT JOIN users u ON u.user_id = o.user_id
+        WHERE {$filter['sql']}
+    ");
+    $stmt->execute($filter['params']);
+    $row = $stmt->fetch() ?: [];
+
+    return [
+        'highest' => (float) ($row['highest'] ?? 0),
+        'lowest' => (float) ($row['lowest'] ?? 0),
+    ];
+}
+
+function fetchExportProductPerformance(PDO $pdo, array $range, array $options): array
+{
+    $filter = buildSalesWhere($range, $options);
+
+    $stmt = $pdo->prepare("
+        SELECT COALESCE(oi.product_name, 'Unknown product') AS product_name,
+               COALESCE(c.name, 'Uncategorized') AS category,
+               SUM(oi.quantity) AS quantity,
+               SUM(oi.quantity * oi.price) AS revenue
+        FROM order_items oi
+        INNER JOIN (
+            SELECT DISTINCT t.order_id
+            FROM transactions t
+            INNER JOIN orders o ON o.order_id = t.order_id
+            LEFT JOIN users u ON u.user_id = o.user_id
+            WHERE {$filter['sql']}
+        ) filtered ON filtered.order_id = oi.order_id
+        LEFT JOIN products p ON p.product_id = oi.product_id
+        LEFT JOIN categories c ON c.category_id = p.category_id
+        GROUP BY oi.product_id, oi.product_name, category
+        ORDER BY quantity DESC, revenue DESC, product_name ASC
+    ");
+    $stmt->execute($filter['params']);
+
+    return $stmt->fetchAll();
+}
+
+function fetchExportCategoryPerformance(PDO $pdo, array $range, array $options): array
+{
+    $filter = buildSalesWhere($range, $options);
+
+    $stmt = $pdo->prepare("
+        SELECT COALESCE(c.name, 'Uncategorized') AS category,
+               SUM(oi.quantity) AS quantity,
+               SUM(oi.quantity * oi.price) AS revenue
+        FROM order_items oi
+        INNER JOIN (
+            SELECT DISTINCT t.order_id
+            FROM transactions t
+            INNER JOIN orders o ON o.order_id = t.order_id
+            LEFT JOIN users u ON u.user_id = o.user_id
+            WHERE {$filter['sql']}
+        ) filtered ON filtered.order_id = oi.order_id
+        LEFT JOIN products p ON p.product_id = oi.product_id
+        LEFT JOIN categories c ON c.category_id = p.category_id
+        GROUP BY category
+        ORDER BY revenue DESC, quantity DESC, category ASC
+    ");
+    $stmt->execute($filter['params']);
+
+    return $stmt->fetchAll();
+}
+
 if (reportRequestString($_GET, 'export') === 'csv') {
     $exportRows = [];
+    $exportSummary = $summary;
+    $exportPayments = $paymentBreakdown;
+    $exportStatus = ['paid' => 0, 'pending' => 0, 'failed' => 0, 'cancelled_orders' => 0];
+    $exportExtremes = ['highest' => 0.0, 'lowest' => 0.0];
+    $exportProducts = [];
+    $exportCategories = [];
+
     try {
-        $exportRows = fetchTransactionRows($pdo, $range, $reportFilters, 1, 100000);
+        $exportRows = fetchExportItemRows($pdo, $range, $reportFilters);
+        $exportStatus = fetchExportStatusCounts($pdo, $range);
+        $exportExtremes = fetchExportAmountExtremes($pdo, $range, $reportFilters);
+        $exportProducts = fetchExportProductPerformance($pdo, $range, $reportFilters);
+        $exportCategories = fetchExportCategoryPerformance($pdo, $range, $reportFilters);
     } catch (Throwable $e) {
         error_log('Daily sales CSV export error: ' . $e->getMessage());
     }
+
+    $onlineTotal = (float) $exportPayments['ewallet']['total']
+        + (float) $exportPayments['card']['total']
+        + (float) $exportPayments['other']['total'];
+    $cashTotal = (float) $exportPayments['cash']['total'];
+
+    $filename = 'brew-and-bean-sales-report-' . $range['start'] . '-to-' . $range['end'] . '.csv';
 
     while (ob_get_level() > 0) {
         ob_end_clean();
     }
 
     header('Content-Type: text/csv; charset=UTF-8');
-    header('Content-Disposition: attachment; filename="daily-sales-' . $range['start'] . '-to-' . $range['end'] . '.csv"');
+    header('Content-Disposition: attachment; filename="' . $filename . '"');
     header('Cache-Control: no-store, no-cache, must-revalidate');
 
     $output = fopen('php://output', 'w');
     fwrite($output, "\xEF\xBB\xBF");
-    fputcsv($output, ['Receipt', 'Transaction Date', 'Cashier', 'Customer', 'Items', 'Subtotal', 'Discount', 'Final Amount', 'Payment Method', 'Payment Status']);
+
+    fputcsv($output, ['Brew & Bean — Daily Sales Report']);
+    fputcsv($output, ['Reporting Period', $range['label']]);
+    fputcsv($output, ['Date From', $range['start']]);
+    fputcsv($output, ['Date To', $range['end']]);
+    fputcsv($output, ['Generated At', databaseReportNow()]);
+    fputcsv($output, []);
+
+    fputcsv($output, ['SALES SUMMARY']);
+    fputcsv($output, ['Metric', 'Value']);
+    fputcsv($output, ['Total Transactions', $exportSummary['transactions']]);
+    fputcsv($output, ['Total Gross Sales', number_format((float) $exportSummary['gross_sales'], 2, '.', '')]);
+    fputcsv($output, ['Total Discounts', number_format((float) $exportSummary['discounts'], 2, '.', '')]);
+    fputcsv($output, ['Total Net Sales', number_format((float) $exportSummary['net_sales'], 2, '.', '')]);
+    fputcsv($output, ['Total Cash Sales', number_format($cashTotal, 2, '.', '')]);
+    fputcsv($output, ['Total Online Payments', number_format($onlineTotal, 2, '.', '')]);
+    fputcsv($output, ['Average Transaction Value', number_format((float) $exportSummary['average'], 2, '.', '')]);
+    fputcsv($output, ['Highest Transaction Amount', number_format($exportExtremes['highest'], 2, '.', '')]);
+    fputcsv($output, ['Lowest Transaction Amount', number_format($exportExtremes['lowest'], 2, '.', '')]);
+    fputcsv($output, ['Paid Transactions', $exportStatus['paid']]);
+    fputcsv($output, ['Pending Transactions', $exportStatus['pending']]);
+    fputcsv($output, ['Failed Transactions', $exportStatus['failed']]);
+    fputcsv($output, ['Cancelled Orders', $exportStatus['cancelled_orders']]);
+    fputcsv($output, []);
+
+    fputcsv($output, ['DETAILED TRANSACTIONS (itemized)']);
+    fputcsv($output, [
+        'Receipt Number', 'Order ID', 'Transaction Date', 'Transaction Time', 'Order Type', 'Order Status',
+        'Customer Name', 'Customer Contact Number', 'Cashier Name',
+        'Product Name', 'Product Category', 'Quantity', 'Unit Price', 'Item Total',
+        'Subtotal', 'Discount Name', 'Discount Type', 'Discount Percentage or Value', 'Discount Amount',
+        'Tax Amount', 'Final Amount',
+        'Payment Method', 'Payment Reference Number', 'Payment Status', 'Amount Paid', 'Change Given',
+    ]);
 
     foreach ($exportRows as $row) {
+        $paidAt = strtotime((string) $row['paid_at']);
+        $subtotal = (float) $row['subtotal_amount'];
+        if ($subtotal <= 0) {
+            $subtotal = (float) $row['amount'] + (float) $row['discount_amount'];
+        }
+        $discountAmount = (float) $row['discount_amount'];
+        $discountType = trim((string) $row['discount_type']);
+        $discountValue = '';
+        if ($discountAmount > 0) {
+            if ($discountType !== '' && stripos($discountType, 'percent') !== false && $subtotal > 0) {
+                $discountValue = number_format(($discountAmount / $subtotal) * 100, 2, '.', '') . '%';
+            } else {
+                $discountValue = number_format($discountAmount, 2, '.', '');
+            }
+        }
+
+        $isCash = strtolower((string) $row['payment_method']) === 'cash';
+        $amountPaid = $isCash && $row['cash_received'] !== null
+            ? (float) $row['cash_received']
+            : (float) $row['amount'];
+        $changeGiven = $row['change_due'] !== null ? (float) $row['change_due'] : 0.0;
+        $orderType = $row['order_number'] ? 'Online (QR)' : 'POS';
+
         fputcsv($output, [
             $row['receipt_number'] ?: 'TRX-' . str_pad((string) $row['transaction_id'], 6, '0', STR_PAD_LEFT),
-            date('Y-m-d H:i:s', strtotime($row['paid_at'])),
-            $row['cashier_name'] ?: 'Unknown',
+            (int) $row['order_id'],
+            $paidAt ? date('Y-m-d', $paidAt) : '',
+            $paidAt ? date('H:i:s', $paidAt) : '',
+            $orderType,
+            ucfirst((string) $row['order_status']),
             $row['customer_name'] ?: 'Walk-in Customer',
-            $row['items_text'],
-            number_format((float) $row['subtotal'], 2, '.', ''),
-            number_format((float) $row['discount_amount'], 2, '.', ''),
+            $row['customer_phone'] ?: '',
+            $row['cashier_name'] ?: '',
+            $row['product_name'] ?: '',
+            $row['category_name'] ?: 'Uncategorized',
+            (int) $row['quantity'],
+            number_format((float) $row['price'], 2, '.', ''),
+            number_format((int) $row['quantity'] * (float) $row['price'], 2, '.', ''),
+            number_format($subtotal, 2, '.', ''),
+            '',
+            $discountType,
+            $discountValue,
+            number_format($discountAmount, 2, '.', ''),
+            number_format((float) $row['vat_amount'], 2, '.', ''),
             number_format((float) $row['amount'], 2, '.', ''),
             paymentLabel((string) $row['payment_method']),
+            $row['reference_number'] ?: '',
             'Paid',
+            number_format($amountPaid, 2, '.', ''),
+            number_format($changeGiven, 2, '.', ''),
+        ]);
+    }
+
+    fputcsv($output, []);
+    fputcsv($output, ['PRODUCT PERFORMANCE (best-selling first)']);
+    fputcsv($output, ['Product Name', 'Category', 'Quantity Sold', 'Total Revenue']);
+    foreach ($exportProducts as $product) {
+        fputcsv($output, [
+            $product['product_name'],
+            $product['category'],
+            (int) $product['quantity'],
+            number_format((float) $product['revenue'], 2, '.', ''),
+        ]);
+    }
+
+    $leastSelling = array_slice($exportProducts, 5);
+    if (!empty($leastSelling)) {
+        fputcsv($output, []);
+        fputcsv($output, ['LEAST-SELLING PRODUCTS']);
+        fputcsv($output, ['Product Name', 'Category', 'Quantity Sold', 'Total Revenue']);
+        foreach ($leastSelling as $product) {
+            fputcsv($output, [
+                $product['product_name'],
+                $product['category'],
+                (int) $product['quantity'],
+                number_format((float) $product['revenue'], 2, '.', ''),
+            ]);
+        }
+    }
+
+    fputcsv($output, []);
+    fputcsv($output, ['SALES PER CATEGORY']);
+    fputcsv($output, ['Category', 'Quantity Sold', 'Total Revenue']);
+    foreach ($exportCategories as $category) {
+        fputcsv($output, [
+            $category['category'],
+            (int) $category['quantity'],
+            number_format((float) $category['revenue'], 2, '.', ''),
+        ]);
+    }
+
+    fputcsv($output, []);
+    fputcsv($output, ['PAYMENT BREAKDOWN']);
+    fputcsv($output, ['Payment Group', 'Transactions', 'Total Amount']);
+    foreach ($exportPayments as $bucketKey => $bucket) {
+        fputcsv($output, [
+            $bucket['label'],
+            (int) $bucket['transactions'],
+            number_format((float) $bucket['total'], 2, '.', ''),
         ]);
     }
 

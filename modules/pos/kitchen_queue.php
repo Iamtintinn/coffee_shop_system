@@ -11,7 +11,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['action']) && $_GET['act
     header('Content-Type: application/json');
     try {
         $stmt = $pdo->query("
-            SELECT o.order_id, o.order_number, o.kitchen_queue_number, o.customer_name, o.total_amount, o.status, o.created_at,
+            SELECT o.order_id, o.order_number, o.kitchen_queue_number, o.customer_name, o.total_amount, o.status, o.created_at, o.updated_at,
                    u.full_name AS cashier_name,
                    t.receipt_number, t.payment_method
             FROM orders o
@@ -918,6 +918,56 @@ body.kitchen-queue-page .kq-filter-meta {
         padding-top: 16px;
     }
 }
+
+/* ── Delay alert styling ── */
+.kq-delay-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: rgba(231, 76, 60, 0.14);
+    border: 1px solid rgba(231, 76, 60, 0.5);
+    color: #ff8f80;
+    font-size: 13px;
+    font-weight: 600;
+    animation: kqDelayPulse 2s ease-in-out infinite;
+}
+.kq-delay-banner[hidden] { display: none !important; }
+.kq-delay-banner i { font-size: 18px; color: #ff6b5a; }
+.kq-delay-banner strong { color: #fff; }
+@keyframes kqDelayPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(231, 76, 60, 0); }
+    50% { box-shadow: 0 0 0 4px rgba(231, 76, 60, 0.12); }
+}
+.kq-card-delayed {
+    border-color: rgba(231, 76, 60, 0.7) !important;
+    box-shadow: 0 0 0 1px rgba(231, 76, 60, 0.5), 0 12px 30px -12px rgba(231, 76, 60, 0.5) !important;
+}
+.kq-delay-badge {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(231, 76, 60, 0.2);
+    color: #ff8f80;
+    font-size: 10px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    white-space: nowrap;
+}
+.kq-delay-elapsed {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: #ff8f80;
+    font-weight: 700;
+    white-space: nowrap;
+}
 </style>
 
 <div class="kq-header">
@@ -940,6 +990,10 @@ body.kitchen-queue-page .kq-filter-meta {
 </div>
 
 <div class="kq-container">
+    <div class="kq-delay-banner" id="kqDelayBanner" role="alert" aria-live="assertive" hidden>
+        <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+        <span id="kqDelayText"></span>
+    </div>
     <div class="kq-toolbar" role="search" aria-label="Search and sort kitchen queue">
         <div class="kq-search-box">
             <i class="bi bi-search" aria-hidden="true"></i>
@@ -1002,6 +1056,177 @@ const nextStatus = { pending: 'preparing', preparing: 'ready', ready: 'completed
 const statusRank = { pending: 0, preparing: 1, ready: 2, completed: 3 };
 let kitchenOrdersCache = [];
 let orderHistoryCache = [];
+
+/* ── Automatic order delay alerts ── */
+const DELAY_THRESHOLDS = { pending: 5 * 60 * 1000, preparing: 15 * 60 * 1000 };
+const DELAY_STORAGE_KEY = 'kq_delay_alerts_v1';
+let delayAlerted = {};
+try { delayAlerted = JSON.parse(sessionStorage.getItem(DELAY_STORAGE_KEY) || '{}') || {}; } catch (e) { delayAlerted = {}; }
+let delayAudioContext = null;
+
+function kqParseTs(value) {
+    if (!value) return 0;
+    const parsed = Date.parse(String(value).replace(' ', 'T'));
+    return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function kqOrderStartTs(order) {
+    if (order.status === 'preparing') {
+        return kqParseTs(order.updated_at || order.created_at);
+    }
+    return kqParseTs(order.created_at);
+}
+
+function kqDelayInfo(order) {
+    const limit = DELAY_THRESHOLDS[order.status];
+    if (!limit) return null;
+    const start = kqOrderStartTs(order);
+    if (!start) return null;
+    const elapsed = Date.now() - start;
+    if (elapsed < limit) return null;
+    return { start: start, elapsed: elapsed, limit: limit };
+}
+
+function kqGetDelayed() {
+    return kitchenOrdersCache
+        .map(function (o) { return { order: o, info: kqDelayInfo(o) }; })
+        .filter(function (x) { return x.info; });
+}
+
+function kqFormatElapsed(ms) {
+    const totalMinutes = Math.floor(ms / 60000);
+    if (totalMinutes < 1) return 'less than a minute';
+    return totalMinutes + (totalMinutes === 1 ? ' minute' : ' minutes');
+}
+
+function kqSaveAlerts() {
+    try { sessionStorage.setItem(DELAY_STORAGE_KEY, JSON.stringify(delayAlerted)); } catch (e) {}
+}
+
+function kqBeep() {
+    try {
+        delayAudioContext = delayAudioContext || new (window.AudioContext || window.webkitAudioContext)();
+        if (delayAudioContext.state === 'suspended') delayAudioContext.resume();
+        const osc = delayAudioContext.createOscillator();
+        const gain = delayAudioContext.createGain();
+        osc.connect(gain);
+        gain.connect(delayAudioContext.destination);
+        osc.type = 'sine';
+        osc.frequency.value = 880;
+        const t = delayAudioContext.currentTime;
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(0.25, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+        osc.start(t);
+        osc.stop(t + 0.55);
+    } catch (e) {}
+}
+
+function kqTriggerAlerts(delayed) {
+    let hasNew = false;
+    delayed.forEach(function (item) {
+        const key = item.order.order_id + ':' + item.order.status;
+        if (!delayAlerted[key]) {
+            delayAlerted[key] = Date.now();
+            hasNew = true;
+        }
+    });
+    if (hasNew) {
+        kqSaveAlerts();
+        kqBeep();
+    }
+}
+
+function kqEnsureDelayBadge(card) {
+    let badge = card.querySelector('.kq-delay-badge');
+    if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'kq-delay-badge';
+        const header = card.querySelector('.kq-card-header');
+        if (header) header.appendChild(badge);
+    }
+    return badge;
+}
+
+function kqEnsureElapsed(card, order) {
+    let el = card.querySelector('.kq-delay-elapsed');
+    if (!el) {
+        el = document.createElement('span');
+        el.className = 'kq-delay-elapsed';
+        el.dataset.start = String(kqOrderStartTs(order));
+        const meta = card.querySelector('.kq-meta');
+        if (meta) meta.appendChild(el);
+    }
+    return el;
+}
+
+function kqUpdateBanner(delayed) {
+    const banner = document.getElementById('kqDelayBanner');
+    const text = document.getElementById('kqDelayText');
+    if (!banner || !text) return;
+    if (!delayed.length) {
+        banner.hidden = true;
+        text.textContent = '';
+        return;
+    }
+    banner.hidden = false;
+    const numbers = delayed.slice(0, 4).map(function (x) {
+        return x.order.kitchen_queue_number || ('KQ-' + String(x.order.order_id).padStart(3, '0'));
+    });
+    text.innerHTML = '<strong>' + delayed.length + '</strong> delayed order' + (delayed.length === 1 ? '' : 's')
+        + ' need' + (delayed.length === 1 ? 's' : '') + ' attention &middot; '
+        + kqEscape(numbers.join(', ')) + (delayed.length > 4 ? '…' : '');
+}
+
+function applyDelayVisuals() {
+    const delayed = kqGetDelayed();
+    const map = {};
+    delayed.forEach(function (x) { map[x.order.order_id] = x; });
+
+    kitchenOrdersCache.forEach(function (o) {
+        const card = document.getElementById('kqCard-' + o.order_id);
+        if (!card) return;
+        const item = map[o.order_id];
+        if (item) {
+            card.classList.add('kq-card-delayed');
+            const badge = kqEnsureDelayBadge(card);
+            badge.textContent = o.status === 'preparing' ? 'Delayed Preparation' : 'Unnoticed Order';
+            const el = kqEnsureElapsed(card, o);
+            el.dataset.start = String(item.info.start);
+            el.textContent = (statusLabels[o.status] || o.status) + ' for ' + kqFormatElapsed(item.info.elapsed);
+        } else {
+            card.classList.remove('kq-card-delayed');
+            const badge = card.querySelector('.kq-delay-badge');
+            if (badge) badge.remove();
+            const el = card.querySelector('.kq-delay-elapsed');
+            if (el) el.remove();
+        }
+    });
+
+    kqUpdateBanner(delayed);
+    kqTriggerAlerts(delayed);
+}
+
+function updateDelayTick() {
+    if (!kitchenOrdersCache.length) {
+        kqUpdateBanner([]);
+        return;
+    }
+    const now = Date.now();
+    const delayed = [];
+    kitchenOrdersCache.forEach(function (o) {
+        const info = kqDelayInfo(o);
+        if (!info) return;
+        delayed.push({ order: o, info: info });
+        const el = document.querySelector('#kqCard-' + o.order_id + ' .kq-delay-elapsed');
+        if (el) {
+            const start = Number(el.dataset.start || info.start);
+            el.textContent = (statusLabels[o.status] || o.status) + ' for ' + kqFormatElapsed(now - start);
+        }
+    });
+    kqUpdateBanner(delayed);
+    kqTriggerAlerts(delayed);
+}
 
 function normalizeSearchQuery(value) {
     return String(value || '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -1200,6 +1425,7 @@ function renderKitchenOrders(orders, totalCount = orders.length, hasSearch = fal
             + '</div>';
     });
     grid.innerHTML = html;
+    applyDelayVisuals();
 }
 
 function kqEscape(value) {
@@ -1391,6 +1617,7 @@ document.addEventListener('DOMContentLoaded', function() {
     bindSearchAndSortToolbar('historySearch', 'historySearchClear', 'historySort', applyHistoryFiltersAndRender);
     fetchKitchenOrders();
     setInterval(fetchKitchenOrders, 10000);
+    setInterval(updateDelayTick, 1000);
 });
 </script>
 
